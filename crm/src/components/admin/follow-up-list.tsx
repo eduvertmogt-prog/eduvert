@@ -8,7 +8,7 @@ import { Button } from "@/components/admin/button";
 import { ContactIcons } from "@/components/admin/channel-link";
 import { ConflictBanner } from "@/components/admin/conflict-banner";
 import { visibleMain } from "@/components/admin/visible";
-import { MoveSheet, OutcomeSheet, type Call } from "@/components/admin/lead-sheets";
+import { MoveSheet, OutcomeSheet, type Call, type TeamStage } from "@/components/admin/lead-sheets";
 import { useToast } from "@/components/admin/toast";
 import { StageTag, toneText } from "@/components/admin/ui";
 import { completeFollowUp, reopenFollowUp, rescheduleFollowUp, type ActionResult, type Conflict } from "@/lib/crm/actions";
@@ -33,6 +33,9 @@ export type FollowItem = {
   status: string;
   /** EduVert: the team's name for the stage. */
   stageLabel?: string | null;
+  /** EduVert: the case's stage and its team's open stages, for the call sheet behind "Log & done". */
+  stageKey?: string;
+  stages?: TeamStage[];
   /** Null when the viewer does not see this lead in full: no Call or WhatsApp then. */
   whatsapp: string | null;
   /** Short due text for the row ("Overdue 1d", "Today 5 pm") and the fuller one for the Move sheet. */
@@ -242,6 +245,8 @@ export function FollowUpList({ items, fromQuery = "from=followups" }: { items: F
           onClose={() => setLogging(null)}
           leadId={logging.leadId}
           status={logging.status}
+          stages={logging.stages ?? []}
+          stageKey={logging.stageKey ?? ""}
           initialKind=""
           nextHref={null}
           call={callFor(logging)}

@@ -126,6 +126,9 @@ export type CaseSubmission = {
   preferredTime: string | null;
   attribution: Record<string, string>;
   consent: boolean | null;
+  /** website, or how staff say it reached them (phone_call, walk_in, ...), with who entered it. */
+  channel: string;
+  enteredBy: string | null;
 };
 export type CaseConflict = {
   id: string;
@@ -188,6 +191,8 @@ function caseInfoOf(value: unknown): CaseInfo {
         preferredTime: nullableText(row.preferred_time),
         attribution,
         consent: row.consent == null ? null : row.consent === true,
+        channel: String(row.channel ?? "website"),
+        enteredBy: nullableText(row.entered_by_name),
       };
     }),
     conflicts: asRecords(record.conflicts).map((row) => ({
@@ -731,7 +736,8 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
            'submissions', case when one.access = 'full' then (
              select json_agg(sub order by sub.submitted_at desc)
              from (
-               select id::text, site, form_id, intent, submitted_at, outcome, contact_name, contact_phone, contact_email, student_name,
+               select id::text, site, form_id, intent, submitted_at, outcome, contact_name, contact_phone, contact_email, student_name, channel,
+                 (select p.name from profiles p where p.id = submissions.entered_by) as entered_by_name,
                  relationship, program_label, intake, message, preferred_time, consent, page_url, referrer, cta, utm_source, utm_medium,
                  utm_campaign, utm_content, utm_term, utm_id, gclid, gbraid, wbraid, fbclid
                from submissions where lead_id = one.id order by submitted_at desc limit 50
@@ -1009,6 +1015,15 @@ export async function dashboardData(scope: "all" | "mine", viewerId: string) {
 
 /* Follow-ups -------------------------------------------------------------------------------------------- */
 
+function teamStagesOf(value: unknown): Record<string, { key: string; label: string; phase: string }[]> {
+  const out: Record<string, { key: string; label: string; phase: string }[]> = {};
+  if (!value || typeof value !== "object") return out;
+  for (const [team, list] of Object.entries(value as Record<string, unknown>)) {
+    out[team] = asRecords(list).map((row) => ({ key: String(row.key), label: String(row.label), phase: String(row.phase) }));
+  }
+  return out;
+}
+
 export type FollowUpRow = {
   id: string;
   lead_id: string;
@@ -1021,6 +1036,8 @@ export type FollowUpRow = {
   /** EduVert: the team's stage name, and programme · intake. */
   stage_label: string | null;
   programme: string;
+  team_id: string;
+  stage_key: string;
   assignee_name: string | null;
   /** Null unless the viewer sees the lead in full. */
   whatsapp_number: string | null;
@@ -1047,6 +1064,8 @@ function followRow(row: Record<string, unknown>): FollowUpRow {
     lead_status: String(row.lead_status ?? "new"),
     stage_label: nullableText(row.stage_label),
     programme: String(row.programme ?? ""),
+    team_id: String(row.team_id ?? ""),
+    stage_key: String(row.stage_key ?? ""),
     assignee_name: row.assignee_name == null ? null : String(row.assignee_name),
     whatsapp_number: full && row.whatsapp_number != null ? String(row.whatsapp_number) : null,
     completed_at: text(row.completed_at),
@@ -1060,7 +1079,7 @@ function followRow(row: Record<string, unknown>): FollowUpRow {
 const FOLLOW_COLUMNS = `id::text, lead_id::text, access, due_at, case when access = 'full' then note end as note, full_name,
   lead_status::text, assignee_name, case when access = 'full' then whatsapp_number end as whatsapp_number,
   case when access = 'full' then version end as version, lead_assigned_to::text as lead_assigned_to, lead_owner_name,
-  case when access = 'full' then lead_version end as lead_version, stage_label, programme`;
+  case when access = 'full' then lead_version end as lead_version, stage_label, programme, team_id, stage_key`;
 
 /**
  * Overdue = pending and due before now. Today = due from now until the end of the IST day.
@@ -1079,7 +1098,7 @@ export async function followUpBoard(scope: "all" | "mine", viewerId: string) {
        follow as (
          select af.*, vis.access, f.updated_at::text as version, lo.name as lead_owner_name, ld.updated_at::text as lead_version,
            (select ps.label from pipeline_stages ps where ps.team_id = ld.team_id and ps.key = ld.stage_key) as stage_label,
-           concat_ws(' · ', ld.program_label, ld.intake) as programme
+           concat_ws(' · ', ld.program_label, ld.intake) as programme, ld.team_id, ld.stage_key
          from active_follow_ups af
          join vis on vis.lead_id = af.lead_id
          join follow_ups f on f.id = af.id
@@ -1092,6 +1111,10 @@ export async function followUpBoard(scope: "all" | "mine", viewerId: string) {
          'today', coalesce((select json_agg(x order by x.due_at) from (select ${FOLLOW_COLUMNS} from follow where due_at >= $1::timestamptz and due_at < $2::timestamptz order by due_at limit 100) x), '[]'::json),
          'upcoming', coalesce((select json_agg(x order by x.due_at) from (select ${FOLLOW_COLUMNS} from follow where due_at >= $2::timestamptz order by due_at limit 60) x), '[]'::json),
          'upcomingTotal', (select count(*)::int from follow where due_at >= $2::timestamptz),
+         -- Each team's open stages, for "Log & done" (the call sheet offers the case's own team's stages).
+         'stages', (select json_object_agg(team_id, stages) from (
+           select team_id, json_agg(json_build_object('key', key, 'label', label, 'phase', phase::text) order by position) as stages
+           from pipeline_stages where active and phase not in ('won', 'lost') group by team_id) t),
          'completed', coalesce((
            select json_agg(x order by x.completed_at desc)
            from (
@@ -1125,9 +1148,10 @@ export async function followUpBoard(scope: "all" | "mine", viewerId: string) {
       upcoming: asRecords(board.upcoming).map(followRow),
       upcomingTotal: countOf(board.upcomingTotal),
       completed: asRecords(board.completed).map(followRow),
+      stages: teamStagesOf(board.stages),
     };
   } catch {
-    return { error: "Follow-ups could not be loaded.", now: now.toISOString(), overdue: [], today: [], upcoming: [], upcomingTotal: 0, completed: [] as FollowUpRow[] };
+    return { error: "Follow-ups could not be loaded.", now: now.toISOString(), overdue: [], today: [], upcoming: [], upcomingTotal: 0, completed: [] as FollowUpRow[], stages: {} as Record<string, { key: string; label: string; phase: string }[]> };
   }
 }
 

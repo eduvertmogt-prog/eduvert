@@ -3,7 +3,7 @@ import { Users } from "lucide-react";
 import { connection } from "next/server";
 import { LeadsFilterProvider, LeadsToolbar, LeadsToolbarFallback } from "@/components/admin/leads-toolbar";
 import { LeadResultsView, LeadsSkeleton } from "@/components/admin/views/leads-view";
-import { worksAcrossTeams } from "@/lib/crm/rules";
+import { can, worksAcrossTeams } from "@/lib/crm/rules";
 import { Page, PageHeader } from "@/components/admin/ui";
 import { requireProfile, viewerIdForRead } from "@/lib/crm/auth";
 import { LEAD_PAGE_SIZE, listLeads, normaliseLeadFilters } from "@/lib/crm/data";
@@ -39,5 +39,5 @@ async function LeadResults({ searchParams }: { searchParams: SearchParams }) {
     !result.error && result.total > 0 && result.rows.length === 0 && result.page > pages
       ? await listLeads({ ...filters, page: String(pages) }, profile.id)
       : result;
-  return <LeadResultsView result={clamped} filters={filters} viewer={{ id: profile.id, role: profile.role, permissions: profile.permissions }} showTeam={worksAcrossTeams(profile)} now={new Date()} />;
+  return <LeadResultsView result={clamped} filters={filters} viewer={{ id: profile.id, role: profile.role, permissions: profile.permissions }} showTeam={worksAcrossTeams(profile)} entryTeams={can(profile, "leads.claim") || can(profile, "team.edit") ? profile.teams ?? ["dm", "sa"] : []} now={new Date()} />;
 }

@@ -108,6 +108,9 @@ export function Sheet({
       role={destructive ? "alertdialog" : undefined}
       className={`crm-sheet m-0 mt-auto w-full max-w-none flex-col overflow-hidden rounded-t-xl border-0 bg-card p-0 text-ink open:flex sm:m-auto sm:w-[min(100%-2rem,30rem)] sm:rounded-xl ${variant === "anchored" ? "crm-sheet-anchored" : ""}`}
       onClose={() => {
+        // The close event is delivered asynchronously. If the dialog has been opened again meanwhile (React runs effects
+        // twice in development, closing and reopening it), this event is stale: ignore it.
+        if (ref.current?.open) return;
         setConfirmDiscard(false);
         onClose();
       }}

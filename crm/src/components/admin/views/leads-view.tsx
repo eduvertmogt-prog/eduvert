@@ -7,6 +7,7 @@ import { ProvideTeam, ResultsFrame, SortButton } from "@/components/admin/leads-
 import { EmptyState, ErrorState, List, SkeletonRows } from "@/components/admin/ui";
 import { LEAD_PAGE_SIZE, type LeadFilters, type listLeads } from "@/lib/crm/data";
 import { can, type PermissionHolder } from "@/lib/crm/rules";
+import { NewEnquiryButton } from "@/components/admin/new-enquiry";
 import { IncomingCallButton } from "@/components/admin/incoming-call";
 import { buildFromQuery } from "@/lib/crm/source";
 
@@ -32,7 +33,7 @@ const CRM_TEAMS = [
   { id: "sa", name: "Study Abroad" },
 ];
 
-export function LeadResultsView({ result, filters, viewer, now, basePath, showTeam = false }: { result: LeadResults; filters: Required<LeadFilters>; viewer: PermissionHolder; now: Date; basePath?: string; showTeam?: boolean }) {
+export function LeadResultsView({ result, filters, viewer, now, basePath, showTeam = false, entryTeams = [] }: { result: LeadResults; filters: Required<LeadFilters>; viewer: PermissionHolder; now: Date; basePath?: string; showTeam?: boolean; /** Teams this person may add enquiries to by hand (empty: no New enquiry button). */ entryTeams?: string[] }) {
   const pages = Math.max(1, Math.ceil(result.total / LEAD_PAGE_SIZE));
   const page = Math.min(result.page, pages);
   const start = result.total === 0 ? 0 : (page - 1) * LEAD_PAGE_SIZE + 1;
@@ -62,6 +63,7 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, showTe
           )}
         </div>
         <div className="-mr-3 flex items-center gap-1">
+          <NewEnquiryButton teams={entryTeams} />
           {can(viewer, "leads.claim") && can(viewer, "pool.view") ? <IncomingCallButton /> : null}
           {can(viewer, "leads.export") ? (
             <Button href="/admin/export" variant="quiet" size="s">

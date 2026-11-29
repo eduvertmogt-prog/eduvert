@@ -17,7 +17,6 @@ const VIEWS = [
   { value: "no_answer", label: "No answer" },
   { value: "no_next_step", label: "No next step" },
   { value: "due", label: "Follow-up due" },
-  { value: "incomplete", label: "Incomplete" },
   { value: "unassigned", label: "Unassigned" },
 ] as const;
 

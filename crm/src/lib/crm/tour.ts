@@ -198,8 +198,8 @@ export function checklist(input: TourInput): ChecklistItem[] {
     kind === "founder"
       ? "You see “Founder” under your name, every lead in full, Claim on unassigned leads, and Team & Permissions in Settings."
       : kind === "manager"
-        ? "You see “Sales Manager” under your name, your team’s leads, unclaimed enquiries by name and course, and Assign on a lead."
-        : `You see “Sales Associate” under your name, your own leads under Mine, unclaimed enquiries by ID, and Claim (up to ${input.capacity} open leads).`;
+        ? "You see “Manager” under your name, your team’s leads, unclaimed enquiries by name and course, and Assign on a lead."
+        : `You see “Counsellor” under your name, your own leads under Mine, unclaimed enquiries by ID, and Claim (up to ${input.capacity} open leads).`;
   const firstTask =
     kind === "founder"
       ? "First task: on Today, claim one unassigned lead (or open one of yours) and schedule its next follow-up."

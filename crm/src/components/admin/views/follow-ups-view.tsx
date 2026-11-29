@@ -13,7 +13,7 @@ export type Board = Awaited<ReturnType<typeof followUpBoard>>;
 
 type BoardViewer = Pick<PermissionHolder, "id" | "permissions">;
 
-function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean): FollowItem {
+function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean, stages: Board["stages"] = {}): FollowItem {
   return {
     id: row.id,
     version: row.version,
@@ -28,6 +28,8 @@ function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean)
     owner: row.assignee_name ?? "Unassigned",
     status: row.lead_status,
     stageLabel: row.stage_label,
+    stageKey: row.stage_key,
+    stages: stages[row.team_id] ?? [],
     whatsapp: row.whatsapp_number,
     due: dueShort(row.due_at, now),
     dueFull: dueSentence(row.due_at, now),
@@ -79,7 +81,7 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
           <SectionLabel tone="danger" count={board.overdue.length}>
             Overdue
           </SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.overdue.map((row) => toItem(row, now, viewer, mine))} />
+          <FollowUpList fromQuery={fromQuery} items={board.overdue.map((row) => toItem(row, now, viewer, mine, board.stages))} />
         </section>
       ) : null}
       {board.today.length > 0 ? (
@@ -87,13 +89,13 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
           <SectionLabel tone="warn" count={board.today.length}>
             Later today
           </SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.today.map((row) => toItem(row, now, viewer, mine))} />
+          <FollowUpList fromQuery={fromQuery} items={board.today.map((row) => toItem(row, now, viewer, mine, board.stages))} />
         </section>
       ) : null}
       {board.upcoming.length > 0 ? (
         <section aria-label="Upcoming">
           <SectionLabel count={board.upcomingTotal}>Upcoming</SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.upcoming.map((row) => toItem(row, now, viewer, mine))} />
+          <FollowUpList fromQuery={fromQuery} items={board.upcoming.map((row) => toItem(row, now, viewer, mine, board.stages))} />
           {board.upcomingTotal > board.upcoming.length ? (
             <p className="px-4 py-2 text-[13px] leading-[18px] text-ink-3 lg:px-0">Showing the next {board.upcoming.length}. Later ones appear as their dates get closer.</p>
           ) : null}

@@ -65,3 +65,18 @@ export async function ingestSubmission(input: SubmissionInput): Promise<IngestRe
   const row = rows[0];
   return { outcome: row.o_outcome, submissionId: row.o_submission, leadId: row.o_lead, reference: row.o_reference, contactId: row.o_contact, studentId: row.o_student };
 }
+
+export type ManualOutcome = IngestOutcome | "forbidden";
+
+/**
+ * An enquiry entered by staff (a call, a walk-in). Goes through crm_manual_enquiry, which checks the person may take
+ * enquiries in that team, then applies the website matching rules. The payload uses the database's (snake_case) shape.
+ */
+export async function manualEnquiryRecord(actorId: string, payload: Record<string, unknown>): Promise<{ outcome: ManualOutcome; leadId: string | null; reference: string | null }> {
+  const rows = await query<{ o_outcome: ManualOutcome; o_lead: string | null; o_reference: string | null }>(
+    `select o_outcome, o_lead::text, o_reference from crm_manual_enquiry($1::uuid, $2::jsonb)`,
+    [actorId, JSON.stringify(payload)],
+  );
+  const row = rows[0];
+  return { outcome: row?.o_outcome ?? "forbidden", leadId: row?.o_lead ?? null, reference: row?.o_reference ?? null };
+}

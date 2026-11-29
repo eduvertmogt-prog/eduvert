@@ -51,6 +51,18 @@ type OutcomeDraft = { kind: string; stage: string; when: WhenState; note: string
 /** Stage choices in sheets carry their hue: glyph while unselected, check when selected. */
 const STAGE_CHOICES = OPEN_STAGES.map((option) => ({ ...option, ...stageHue(option.value), glyph: <StageGlyph status={option.value} size={14} /> }));
 
+/** A team's open pipeline stage (EduVert): stage key, its name, and the phase it belongs to. */
+export type TeamStage = { key: string; label: string; phase: string };
+
+function teamStageChoices(stages: TeamStage[]) {
+  return stages.map((stage) => ({ value: stage.key, label: stage.label, ...stageHue(stage.phase), glyph: <StageGlyph status={stage.phase} size={14} /> }));
+}
+
+/** The stage a call on a New case suggests: the team's first "contacting" stage (Contacted, Counselled). */
+function suggestedStage(stages: TeamStage[], current: string): string {
+  return stages.find((stage) => stage.phase === "contacting")?.key ?? current;
+}
+
 const defaultWhen = (kind: string): string => (kind === "no_answer" || kind === "call_back_requested" ? "next" : "none");
 
 /**
@@ -72,11 +84,16 @@ export function OutcomeSheet({
   completes = null,
   onDoneOnly,
   existing = null,
+  stages = [],
+  stageKey = "",
 }: {
   open: boolean;
   onClose: () => void;
   leadId: string;
   status: string;
+  /** EduVert: the case's team stages (open ones). When given, the sheet offers these instead of the phases. */
+  stages?: TeamStage[];
+  stageKey?: string;
   initialKind: string;
   nextHref: string | null;
   call: Call;
@@ -92,10 +109,13 @@ export function OutcomeSheet({
   existing?: { id: string; version: string; dueText: string; dueNow: boolean } | null;
 }) {
   if (!open) return null;
-  return <OutcomeInner onClose={onClose} leadId={leadId} status={status} initialKind={initialKind} nextHref={nextHref} call={call} onSaved={onSaved} completes={completes} onDoneOnly={onDoneOnly} existing={existing} />;
+  return <OutcomeInner onClose={onClose} leadId={leadId} status={status} initialKind={initialKind} nextHref={nextHref} call={call} onSaved={onSaved} completes={completes} onDoneOnly={onDoneOnly} existing={existing} stages={stages} stageKey={stageKey} />;
 }
 
-function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, onSaved, completes, onDoneOnly, existing }: Omit<Parameters<typeof OutcomeSheet>[0], "open">) {
+function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, onSaved, completes, onDoneOnly, existing, stages = [], stageKey = "" }: Omit<Parameters<typeof OutcomeSheet>[0], "open">) {
+  const useStages = stages.length > 0;
+  const initialStage = useStages ? (status === "new" ? suggestedStage(stages, stageKey) : stageKey) : status === "new" ? "contacting" : status;
+  const stageChoices = useStages ? teamStageChoices(stages) : STAGE_CHOICES;
   const key = draftKey(leadId, "outcome");
   const presets = useWhenPresets();
   const [restored] = useState(() => readDraft<OutcomeDraft>(key));
@@ -103,7 +123,8 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
     const kind = initialKind || restored?.kind || "";
     return {
       kind,
-      stage: restored?.stage ?? (status === "new" ? "contacting" : status),
+      // A draft saved before team stages (a phase name) is not a valid choice any more: fall back to the suggestion.
+      stage: restored?.stage && stageChoices.some((option) => option.value === restored.stage) ? restored.stage : initialStage,
       when: restored?.when ?? { choice: defaultWhen(kind), custom: "" },
       note: restored?.note ?? "",
     };
@@ -145,7 +166,9 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
     // One note: it is the call note, and the follow-up carries it too, so whoever picks the follow-up up sees what was said.
     const fields: Record<string, string> = { kind: form.kind, note: form.note, followUpNote: form.note };
     if (due) fields.dueAt = due;
-    if (form.stage && form.stage !== status) fields.status = form.stage;
+    if (useStages) {
+      if (form.stage && form.stage !== stageKey) fields.stage = form.stage;
+    } else if (form.stage && form.stage !== status) fields.status = form.stage;
     if (versionOverride) fields.version = versionOverride;
     // "Log & done" from Follow-ups, or the lead page's explicit option: either way the follow-up is completed in the same statement.
     // A due or overdue follow-up is completed by the server with the call, so it is not sent (a stale copy would only cause a conflict).
@@ -219,7 +242,7 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
               onClick={() => {
                 clearDraft(key);
                 setHasDraft(false);
-                setForm({ kind: initialKind, stage: status === "new" ? "contacting" : status, when: { choice: defaultWhen(initialKind), custom: "" }, note: "" });
+                setForm({ kind: initialKind, stage: initialStage, when: { choice: defaultWhen(initialKind), custom: "" }, note: "" });
               }}
             >
               Discard
@@ -231,10 +254,10 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
           legend="Stage"
           name="stage"
           columns={2}
-          options={STAGE_CHOICES}
+          options={stageChoices}
           value={form.stage}
           onChange={(stage) => patch({ stage })}
-          suffix={status === "new" ? "Contacting suggested" : undefined}
+          suffix={status === "new" ? `${stageChoices.find((option) => option.value === initialStage)?.label ?? "Contacting"} suggested` : undefined}
         />
         {showFollow ? (
           <WhenPicker
@@ -278,7 +301,7 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
             }}
             onKeep={() => {
               setConflict(null);
-              patch({ stage: OPEN_STAGES.find((option) => option.label === conflict.current)?.value ?? status });
+              patch({ stage: useStages ? (stages.find((item) => item.label === conflict.current)?.key ?? stageKey) : (OPEN_STAGES.find((option) => option.label === conflict.current)?.value ?? status) });
             }}
           />
         ) : null}
@@ -440,12 +463,12 @@ function MoveInner({ onClose, call, item, onSaved }: { onClose: () => void; call
 
 /* Close deal and Reopen -------------------------------------------------------------------------------- */
 
-export function CloseDealSheet({ open, onClose, call, onSaved }: { open: boolean; onClose: () => void; call: Call; onSaved: (result: ActionResult, outcome: "won" | "lost") => void }) {
+export function CloseDealSheet({ open, onClose, call, onSaved, labels = { won: "Won", lost: "Lost" } }: { open: boolean; onClose: () => void; call: Call; onSaved: (result: ActionResult, outcome: "won" | "lost") => void; /** EduVert: the team's names for the two closing stages (Enrolled / Not enrolled, Enrolled / Closed). */ labels?: { won: string; lost: string } }) {
   if (!open) return null;
-  return <CloseDealInner onClose={onClose} call={call} onSaved={onSaved} />;
+  return <CloseDealInner onClose={onClose} call={call} onSaved={onSaved} labels={labels} />;
 }
 
-function CloseDealInner({ onClose, call, onSaved }: Omit<Parameters<typeof CloseDealSheet>[0], "open">) {
+function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "Lost" } }: Omit<Parameters<typeof CloseDealSheet>[0], "open">) {
   // Nothing is preselected: closing a deal is deliberate, and Lost takes the lead out of every queue.
   const [outcome, setOutcome] = useState<"" | "won" | "lost">("");
   const [reason, setReason] = useState("");
@@ -489,13 +512,13 @@ function CloseDealInner({ onClose, call, onSaved }: Omit<Parameters<typeof Close
   }
   return (
     <Sheet
-      title={outcome === "won" ? "Mark as won" : outcome === "lost" ? "Mark as lost? It leaves every queue." : "Close this deal"}
+      title={outcome === "won" ? `Mark as ${labels.won}` : outcome === "lost" ? `Mark as ${labels.lost}? It leaves every queue.` : "Close this case"}
       open
       onClose={onClose}
       destructive={outcome === "lost"}
       footer={
         <Button variant={outcome === "lost" ? "danger" : "primary"} size="l" block className="lg:w-auto" pending={busy} disabled={!outcome} type="submit" form="close-form">
-          {outcome === "won" ? "Mark as won" : outcome === "lost" ? "Mark as lost" : "Choose won or lost"}
+          {outcome === "won" ? `Mark as ${labels.won}` : outcome === "lost" ? `Mark as ${labels.lost}` : "Choose an outcome"}
         </Button>
       }
     >
@@ -508,17 +531,17 @@ function CloseDealInner({ onClose, call, onSaved }: Omit<Parameters<typeof Close
           void submit();
         }}
       >
-        <ChoiceGroup legend="Outcome" name="outcome" columns={2} options={[{ value: "won", label: "Won" }, { value: "lost", label: "Lost" }]} value={outcome} onChange={(value) => setOutcome(value === "lost" ? "lost" : "won")} />
-        {outcome === "" ? <Notes>Choose how the deal ended. You can reopen a closed lead later.</Notes> : null}
+        <ChoiceGroup legend="Outcome" name="outcome" columns={2} options={[{ value: "won", label: labels.won }, { value: "lost", label: labels.lost }]} value={outcome} onChange={(value) => setOutcome(value === "lost" ? "lost" : "won")} />
+        {outcome === "" ? <Notes>Choose how the case ended. You can reopen it later.</Notes> : null}
         {outcome === "won" ? (
           <>
-            <Notes>This marks the deal won. It does not record money received; use Record payment for that (it also marks the lead Won).</Notes>
+            <Notes>{`This marks the case ${labels.won}. It does not record money received; use Record payment for that (it also marks the case ${labels.won}).`}</Notes>
             <InputField name="dealValue" label="Pipeline value" hint="Optional. The expected fee, not a payment." inputMode="decimal" prefix="₹" autoComplete="off" enterKeyHint="done" value={deal} onChange={(event) => setDeal(event.currentTarget.value)} />
             <InputField name="closedOn" type="date" label="Close date" hint="Optional. Defaults to today." max={today} value={closedOn} onChange={(event) => setClosedOn(event.currentTarget.value)} />
           </>
         ) : outcome === "lost" ? (
           <>
-            <Notes>The lead leaves your queues and the follow-up lists. You can reopen it later.</Notes>
+            <Notes>The case leaves your queues and the follow-up lists. You can reopen it later.</Notes>
             <ChoiceGroup legend="Reason" name="reason" columns={2} options={[...LOST_REASONS, { value: "other", label: "Other" }]} value={reason} onChange={setReason} />
             {reason === "other" ? <InputField name="otherReason" label="Reason" maxLength={500} value={other} onChange={(event) => setOther(event.currentTarget.value)} /> : null}
           </>
@@ -550,26 +573,31 @@ export function ReopenSheet({
   call,
   closed,
   onSaved,
+  stages = [],
 }: {
   open: boolean;
   onClose: () => void;
   call: Call;
   closed: { status: string; lostReason: string | null; closedLabel: string | null; paymentLabel: string | null };
   onSaved: (result: ActionResult) => void;
+  /** EduVert: the case's team stages (open ones). When given, the case is reopened at one of these. */
+  stages?: TeamStage[];
 }) {
   if (!open) return null;
-  return <ReopenInner onClose={onClose} call={call} closed={closed} onSaved={onSaved} />;
+  return <ReopenInner onClose={onClose} call={call} closed={closed} onSaved={onSaved} stages={stages} />;
 }
 
-function ReopenInner({ onClose, call, closed, onSaved }: Omit<Parameters<typeof ReopenSheet>[0], "open">) {
-  const [stage, setStage] = useState("contacting");
+function ReopenInner({ onClose, call, closed, onSaved, stages = [] }: Omit<Parameters<typeof ReopenSheet>[0], "open">) {
+  const useStages = stages.length > 0;
+  const [stage, setStage] = useState(useStages ? suggestedStage(stages, stages[0].key) : "contacting");
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [busy, setBusy] = useState(false);
   async function submit(version?: string) {
     setBusy(true);
     setError("");
-    const result = await call(changeLeadStatus, version ? { status: stage, version } : { status: stage });
+    const target: Record<string, string> = useStages ? { stage } : { status: stage };
+    const result = await call(changeLeadStatus, version ? { ...target, version } : target);
     setBusy(false);
     if (!result.ok) {
       setConflict(result.conflict ?? null);
@@ -595,7 +623,7 @@ function ReopenInner({ onClose, call, closed, onSaved }: Omit<Parameters<typeof 
           {clears.length ? ` This clears ${clears.join(" and ")}. You can undo it for a few seconds afterwards.` : ""}
           {closed.paymentLabel ? ` The recorded payment (${closed.paymentLabel}) stays on the lead.` : ""}
         </Notes>
-        <ChoiceGroup legend="Reopen as" name="reopen-stage" columns={2} options={STAGE_CHOICES} value={stage} onChange={setStage} />
+        <ChoiceGroup legend="Reopen as" name="reopen-stage" columns={2} options={useStages ? teamStageChoices(stages) : STAGE_CHOICES} value={stage} onChange={setStage} />
         {conflict ? (
           <ConflictBanner
             conflict={conflict}

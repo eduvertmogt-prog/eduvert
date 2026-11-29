@@ -119,6 +119,13 @@ const INTENT_LABELS: Record<string, string> = {
   landing: "Landing page form",
   contact: "Contact form",
   live_class: "Live class registration",
+  phone_call: "Phone call",
+  walk_in: "Walk-in",
+  whatsapp: "WhatsApp",
+  email: "Email",
+  referral: "Referral",
+  event: "Event or seminar",
+  other: "Other",
 };
 
 export function intentLabel(value: string): string {

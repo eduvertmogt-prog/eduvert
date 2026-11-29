@@ -97,6 +97,10 @@ export function LeadDetailView({
     stageKey: lead.stage_key,
     stages: info.stages.filter((stage) => stage.active && stage.phase !== "won" && stage.phase !== "lost"),
     stageLabel,
+    closeLabels: {
+      won: info.stages.find((stage) => stage.active && stage.phase === "won")?.label ?? "Won",
+      lost: info.stages.find((stage) => stage.active && stage.phase === "lost")?.label ?? "Lost",
+    },
     quality: lead.lead_quality,
     assignedTo: lead.assigned_to,
     ownerName: lead.assignee_name,
@@ -712,7 +716,7 @@ function Enquiries({ submissions, reference, now }: { submissions: CaseInfo["sub
       ) : (
         <ol className="grid gap-2">
           {submissions.map((item) => {
-            const source = item.attribution.utm_source ? [item.attribution.utm_source, item.attribution.utm_campaign].filter(Boolean).join(" · ") : item.attribution.referrer ? "Referral" : "Direct";
+            const source = item.channel !== "website" ? `${intentLabel(item.channel)}${item.enteredBy ? ` · ${item.enteredBy}` : ""}` : item.attribution.utm_source ? [item.attribution.utm_source, item.attribution.utm_campaign].filter(Boolean).join(" · ") : item.attribution.referrer ? "Referral" : "Direct";
             return (
               <li key={item.id}>
                 <details className="group">
@@ -736,7 +740,11 @@ function Enquiries({ submissions, reference, now }: { submissions: CaseInfo["sub
                     <Detail label="Email" value={item.contactEmail ?? "—"} />
                     {item.message ? <Detail label="Message" value={item.message} wide /> : null}
                     {item.preferredTime ? <Detail label="Preferred time" value={item.preferredTime} /> : null}
-                    <Detail label="Form" value={`${item.formId} · ${item.site === "sa" ? "Study Abroad site" : "Digital Marketing site"}`} />
+                    {item.channel === "website" ? (
+                      <Detail label="Form" value={`${item.formId} · ${item.site === "sa" ? "Study Abroad site" : "Digital Marketing site"}`} />
+                    ) : (
+                      <Detail label="Entered by" value={`${item.enteredBy ?? "A teammate"} · ${intentLabel(item.channel)}`} />
+                    )}
                     <Detail label="Consent" value={item.consent == null ? "Not recorded" : item.consent ? "Given" : "Not given"} />
                     {Object.entries(item.attribution).map(([key, value]) => (
                       <Detail key={key} label={ATTRIBUTION_LABELS[key] ?? key} value={value} wide={key === "page_url" || key === "referrer" || value.length > 24} />

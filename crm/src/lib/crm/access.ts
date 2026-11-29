@@ -14,8 +14,8 @@ export type Role = (typeof ROLES)[number];
 
 export const ROLE_LABEL: Record<Role, string> = {
   founder: "Founder",
-  sales_manager: "Sales Manager",
-  sales_associate: "Sales Associate",
+  sales_manager: "Manager",
+  sales_associate: "Counsellor",
 };
 
 export function isRole(value: unknown): value is Role {

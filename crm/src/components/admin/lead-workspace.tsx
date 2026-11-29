@@ -69,6 +69,8 @@ export type WorkspaceLead = {
   stageKey: string;
   stages: { key: string; label: string; phase: string }[];
   stageLabel: string | null;
+  /** The team's names for its closing stages, for the Close sheet. */
+  closeLabels?: { won: string; lost: string };
   quality: string;
   assignedTo: string | null;
   ownerName: string | null;
@@ -505,7 +507,7 @@ export function LeadWorkspace({
             {/* Phones read top to bottom in one column, so Before you call sits here in the DOM (and for screen readers). From 1024 the right column shows it instead. */}
             <div className="lg:hidden">{before}</div>
 
-            <Block title="Sales" className="crm-sales">
+            <Block title="Case" className="crm-sales">
               <div className="grid gap-4">
                 {closed ? (
                   <div className="crm-prow">
@@ -634,7 +636,7 @@ export function LeadWorkspace({
                 {canEdit && !closed ? (
                   <div className="crm-prow-act">
                     <Button variant="secondary" onClick={() => setSheet("close")}>
-                      Close deal
+                      Close case
                     </Button>
                   </div>
                 ) : null}
@@ -792,6 +794,8 @@ export function LeadWorkspace({
         onClose={() => setSheet(null)}
         leadId={lead.id}
         status={status}
+        stages={lead.stages}
+        stageKey={useStages ? stageKey : ""}
         initialKind={outcomeKind}
         nextHref={nextHref}
         call={call}
@@ -826,14 +830,16 @@ export function LeadWorkspace({
       />
       <MoveSheet open={sheet === "move"} onClose={() => setSheet(null)} call={call} item={moving} onSaved={onMoved} />
       <CloseDealSheet
+        labels={lead.closeLabels}
         open={sheet === "close"}
         onClose={() => setSheet(null)}
         call={call}
         onSaved={(result, outcome) => {
           setSheet(null);
           const previous = result.previous;
-          if (previous && result.version) offerUndo(outcome === "won" ? "Marked as won." : "Marked as lost.", result, () => undoStage(previous, result.version as string));
-          else toast.show({ text: outcome === "won" ? "Marked as won." : "Marked as lost." });
+          const closedAs = `Marked as ${(outcome === "won" ? lead.closeLabels?.won : lead.closeLabels?.lost) ?? (outcome === "won" ? "won" : "lost")}.`;
+          if (previous && result.version) offerUndo(closedAs, result, () => undoStage(previous, result.version as string));
+          else toast.show({ text: closedAs });
         }}
       />
       <ReopenSheet
@@ -841,6 +847,7 @@ export function LeadWorkspace({
         onClose={() => setSheet(null)}
         call={call}
         closed={{ status: lead.status, lostReason: lead.lostReason, closedLabel: lead.closedLabel, paymentLabel: lead.paymentRecorded ? lead.paymentLabel : null }}
+        stages={lead.stages}
         onSaved={(result) => {
           setSheet(null);
           const previous = result.previous;

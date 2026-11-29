@@ -326,6 +326,8 @@ export async function logContactRecord(input: {
   dealValue?: number | null;
   closedAt?: string | null;
   completeFollowUp?: { id: string; version: string } | null;
+  /** The team's stage within `status` (the caller derives `status` from it); checked against the case's team. */
+  stageKey?: string | null;
 }): Promise<{ version: string; followUpId: string | null; followUpVersion: string | null; completedFollowUp: boolean; completedCount: number }> {
   if (input.kind === "no_answer" && !input.dueAt) throw new CrmWriteError("No answer needs a follow-up time.");
   const status = input.status ?? null;
@@ -364,10 +366,13 @@ export async function logContactRecord(input: {
           when not ${change} then closed_at
           when $9::text in ('won', 'lost') then coalesce($13::timestamptz, now())
           else null
-        end
+        end,
+        stage_key = coalesce($16::text, stage_key)
       where id = $1::uuid
         and public.crm_can_edit($3::uuid, assigned_to, team_id)
         and ($9::text is null or updated_at = $10::timestamptz)
+        and ($16::text is null or exists (
+          select 1 from pipeline_stages s where s.team_id = leads.team_id and s.key = $16::text and s.phase = $9::lead_status and s.active))
         and ($4::text <> 'no_answer' or $6::timestamptz is not null)
         and ($6::timestamptz is null or exists (select 1 from assignee))
         and ($14::uuid is null or exists (select 1 from fu))
@@ -410,6 +415,13 @@ export async function logContactRecord(input: {
       where exists (select 1 from touched) and $9::text is not null and $9::text <> cur.status
       returning id
     ),
+    stage_moved as (
+      insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value)
+      select cur.id, $2::uuid, 'stage_changed', cur.stage_key, $16::text
+      from cur
+      where exists (select 1 from touched) and $16::text is not null and $16::text is distinct from cur.stage_key
+      returning id
+    ),
     follow as (
       insert into follow_ups (lead_id, assigned_to, due_at, note)
       select $1::uuid, assignee.id, $6::timestamptz, left(btrim($7), 2000)
@@ -448,6 +460,7 @@ export async function logContactRecord(input: {
       input.closedAt ?? null,
       input.completeFollowUp?.id ?? null,
       input.completeFollowUp?.version ?? null,
+      input.stageKey ?? null,
     ],
   );
   const row = rows[0];

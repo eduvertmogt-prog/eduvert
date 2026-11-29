@@ -1,5 +1,6 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { cookies, headers } from "next/headers";
@@ -52,6 +53,8 @@ import {
   setUserPermission,
 } from "@/lib/db/admin";
 import { sessionUser } from "@/lib/crm/auth";
+import { CHANNELS, programmeFor } from "@/lib/crm/programmes";
+import { manualEnquiryRecord, normaliseEmail, normalisePhone } from "@/lib/db/intake";
 import { saveTourRecord } from "@/lib/db/onboarding";
 import { TOUR_VERSION } from "@/lib/crm/tour";
 
@@ -590,7 +593,16 @@ export async function logContact(formData: FormData): Promise<ActionResult> {
   const dueAt = due ? istLocalToUtc(due) : null;
   if (due && !dueAt) return { ok: false, error: "Choose a follow-up time." };
   if (followUpRequired(kind) && !dueAt) return { ok: false, error: "No answer needs a follow-up time. Choose when to call again." };
-  const status = text(formData, "status", 40);
+  let status = text(formData, "status", 40);
+  // The team's stage, when the call sheet offers them: its phase comes from the case's own team.
+  const stageKey = stageKeyOf(formData);
+  if (stageKey) {
+    const profile = await currentProfile();
+    if (!profile) return { ok: false, error: "Sign in again." };
+    const phase = await stagePhaseRecord(leadId, stageKey, profile.id).catch(() => null);
+    if (!phase || phase === "won" || phase === "lost") return { ok: false, error: "Choose a stage." };
+    status = phase;
+  }
   if (status && !STATUSES.has(status)) return { ok: false, error: "Choose a status." };
   const version = status ? versionOf(formData) : null;
   if (status && !version) return { ok: false, error: STALE };
@@ -620,6 +632,7 @@ export async function logContact(formData: FormData): Promise<ActionResult> {
       dealValue: status === "won" ? dealValue : null,
       closedAt: closedDate ? istDateBound(closedDate) : null,
       completeFollowUp: completeId && completeVersion ? { id: completeId, version: completeVersion } : null,
+      stageKey,
     });
     return {
       version: result.version,
@@ -895,4 +908,96 @@ export async function resolveContactConflict(formData: FormData): Promise<Action
     if (outcome === "invalid") throw new CrmWriteError("Choose what you found.");
     return { notice: outcome === "already" ? "Someone already reviewed this." : "Review recorded. Nothing was merged." };
   });
+}
+
+/* Enquiries entered by staff (calls, walk-ins) ----------------------------------------------------------- */
+
+export type ManualEnquiryResult = {
+  ok: boolean;
+  error: string;
+  created?: { leadId: string; reference: string; outcome: string; student: string; claimed: boolean }[];
+};
+
+const MANUAL_STUDENT_LIMIT = 6;
+
+/**
+ * Creates one enquiry per student from a call or walk-in: the person who got in touch, and either themselves or the
+ * students they are enquiring for (a parent can add several children). Each student gets a submission ID derived from
+ * the form's entry ID, so pressing Save twice (or again after a network error) cannot create a second copy. Matching is
+ * the websites' own: existing contacts and open cases are reused, and details that point at someone else are flagged
+ * Needs review, never merged.
+ */
+export async function createManualEnquiry(formData: FormData): Promise<ManualEnquiryResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const entryId = uuid(formData, "entryId");
+  const team = text(formData, "team", 10);
+  const channel = text(formData, "channel", 20);
+  if (!entryId) return { ok: false, error: STALE };
+  if (team !== "dm" && team !== "sa") return { ok: false, error: "Choose the team." };
+  if (!CHANNELS.some((item) => item.value === channel)) return { ok: false, error: "Choose how they got in touch." };
+  const name = text(formData, "contactName", 120).replace(/\s+/g, " ");
+  if (name.length < 2) return { ok: false, error: "Enter the name of the person who got in touch." };
+  const phone = normalisePhone(text(formData, "contactPhone", 40));
+  if (!phone) return { ok: false, error: "Enter their full mobile number. Numbers outside India start with +." };
+  const emailRaw = text(formData, "contactEmail", 200);
+  const email = emailRaw ? normaliseEmail(emailRaw) : null;
+  if (emailRaw && !email) return { ok: false, error: "That email address doesn’t look right." };
+  const forOthers = text(formData, "forWhom", 10) === "other";
+  const relationship = text(formData, "relationship", 20);
+  if (forOthers && !["parent", "guardian", "sibling", "other"].includes(relationship)) return { ok: false, error: "Choose how they are related to the student." };
+
+  let rows: { name: string; program: string; intake: string }[];
+  try {
+    rows = (JSON.parse(String(formData.get("students") ?? "[]")) as { name?: unknown; program?: unknown; intake?: unknown }[]).map((row) => ({
+      name: String(row.name ?? "").trim().replace(/\s+/g, " ").slice(0, 120),
+      program: String(row.program ?? "").trim(),
+      intake: String(row.intake ?? "").trim().slice(0, 40),
+    }));
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+  if (!forOthers) rows = rows.slice(0, 1).map((row) => ({ ...row, name: "" }));
+  if (rows.length === 0 || rows.length > MANUAL_STUDENT_LIMIT) return { ok: false, error: "Add between one and six students." };
+  if (forOthers && rows.some((row) => row.name.length < 2)) return { ok: false, error: "Enter each student’s name." };
+  if (rows.some((row) => row.program && !programmeFor(team, row.program))) return { ok: false, error: "Choose a course or destination from the list." };
+  const message = text(formData, "note", 2000);
+  const assignToMe = text(formData, "assignToMe", 5) === "true";
+
+  const created: NonNullable<ManualEnquiryResult["created"]> = [];
+  try {
+    for (const [index, row] of rows.entries()) {
+      const programme = row.program ? programmeFor(team, row.program) : null;
+      const result = await manualEnquiryRecord(profile.id, {
+        site: team,
+        submission_id: derivedUuid(`${entryId}:${index}`),
+        intent: channel,
+        channel,
+        submitted_at: new Date().toISOString(),
+        contact: { name, phone, email },
+        student: forOthers ? { name: row.name, relationship } : null,
+        program: programme ? { kind: programme.kind, slug: programme.slug, label: programme.label } : null,
+        intake: row.intake || null,
+        message: message || null,
+      });
+      if (result.outcome === "forbidden") return { ok: false, error: "You can’t add enquiries for this team." };
+      let claimed = false;
+      if (assignToMe && result.leadId && result.outcome !== "duplicate") {
+        const claim = await claimLeadRecord(result.leadId, profile.id).catch(() => null);
+        claimed = claim?.outcome === "claimed" || claim?.outcome === "already_yours";
+      }
+      created.push({ leadId: result.leadId ?? "", reference: result.reference ?? "", outcome: result.outcome, student: forOthers ? row.name : name, claimed });
+    }
+  } catch (error) {
+    const field = /CRM_INTAKE: ([a-z_ .-]+)/i.exec(error instanceof Error ? error.message : "")?.[1];
+    return { ok: false, error: field ? `Check the ${field.replace(/_/g, " ")}.` : GENERIC, created };
+  }
+  revalidateAfterReply("/admin", "layout");
+  return { ok: true, error: "", created };
+}
+
+/** A UUID derived from text (stable: the same text always gives the same ID). */
+function derivedUuid(value: string): string {
+  const hex = createHash("sha256").update(`eduvert-manual:${value}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }

@@ -52,8 +52,11 @@ export function describeActivity(
 
   switch (activity.activity_type) {
     case "lead_submitted":
+      // Entered by a person (a call, a walk-in) or received from a website.
+      if (who) return said(`entered the enquiry${next ? ` (${intentLabel(next)})` : ""}`, "plain");
       return { text: next ? `Enquiry received: ${intentLabel(next)}` : "Enquiry received", detail: null, tone: "plain" };
     case "re_enquired":
+      if (who) return said(`added a new enquiry to this case${next ? ` (${intentLabel(next)})` : ""}`, "plain", note);
       return { text: next ? `Enquired again: ${intentLabel(next)}` : "Enquired again", detail: note, tone: "plain" };
     case "contact_conflict_flagged":
       return { text: `Flagged for review: ${conflictReasonLabel(next).toLowerCase()}`, detail: note, tone: "state" };
@@ -66,9 +69,9 @@ export function describeActivity(
     case "lead_reopened":
       return said(`reopened the lead as ${next ? statusLabel(next) : "open"}`, "state", note);
     case "deal_won":
-      return said("marked the deal Won", "state", note);
+      return said("closed the case as enrolled", "state", note);
     case "deal_lost":
-      return said("marked the deal Lost", "state", note);
+      return said("closed the case without enrolment", "state", note);
     case "lead_claimed":
       return said("claimed this lead", "state");
     case "lead_assigned":

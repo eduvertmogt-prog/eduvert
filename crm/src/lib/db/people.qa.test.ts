@@ -330,6 +330,21 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.deepEqual(await ids(dmManager, ""), [dmCase.leadId]);
   });
 
+  test("logging a call can move a case to one of its team's stages, in the same statement; another team's stage is refused", async () => {
+    const lead = await intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Call Stage`, phone: uniquePhone() }, program: uk, intake: "Sep 2027" }));
+    await own.claimLeadRecord(lead.leadId, FOUNDER);
+    const v = async () => (await sql<{ v: string; stage_key: string; status: string; last: string | null }>(`select updated_at::text as v, stage_key, status::text, last_contacted_at::text as last from leads where id = $1::uuid`, [lead.leadId]))[0];
+    await w.logContactRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, kind: "spoke_to_prospect", note: "Counselled on UK options", dueAt: null, followUpNote: "", status: "contacting", stageKey: "counselled", expectedVersion: (await v()).v });
+    const after = await v();
+    assert.deepEqual([after.stage_key, after.status, after.last !== null], ["counselled", "contacting", true]);
+    const acts = await sql<{ t: string }>(`select activity_type::text as t from lead_activities where lead_id = $1::uuid and activity_type in ('spoke_to_prospect', 'stage_changed', 'status_changed') order by 1`, [lead.leadId]);
+    assert.deepEqual(acts.map((a) => a.t), ["spoke_to_prospect", "stage_changed", "status_changed"]);
+    // A Digital Marketing stage on a Study Abroad case: nothing is written, not even the call.
+    const before = await v();
+    await assert.rejects(() => w.logContactRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, kind: "contact_other", note: "", dueAt: null, followUpNote: "", status: "interested", stageKey: "demo_booked", expectedVersion: before.v }));
+    assert.deepEqual(await v(), before);
+  });
+
   test("an ingested case works with claim, follow-up and versioned edits", async () => {
     const lead = await intake.ingestSubmission(submission({ contact: { name: `${RUN} Workflow`, phone: uniquePhone() }, program: seo, intake: "Jan 2027" }));
     assert.equal((await own.claimLeadRecord(lead.leadId, FOUNDER)).outcome, "claimed");
