@@ -1,0 +1,22 @@
+{
+  // EduVert outbox scheduler. Deploy with: npx wrangler deploy --env staging   (or --env production)
+  // Secrets (per environment): npx wrangler secret put SA_DRAIN_TOKEN --env staging ; same for DM_DRAIN_TOKEN.
+  "name": "eduvert-outbox-scheduler",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "observability": { "enabled": true },
+  "env": {
+    "staging": {
+      "name": "eduvert-outbox-scheduler-staging",
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "vars": { "SA_DRAIN_URL": "", "DM_DRAIN_URL": "" }
+    },
+    "production": {
+      "name": "eduvert-outbox-scheduler",
+      "triggers": { "crons": ["*/5 * * * *"] },
+      "vars": { "SA_DRAIN_URL": "", "DM_DRAIN_URL": "" }
+    }
+  }
+}
