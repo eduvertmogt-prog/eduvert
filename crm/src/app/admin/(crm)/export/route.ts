@@ -2,7 +2,7 @@ import { connection } from "next/server";
 import { crmConfigured } from "@/lib/auth/server";
 import { toCsv } from "@/lib/crm/csv";
 import { currentProfile } from "@/lib/crm/auth";
-import { exportLeads, stageLabels } from "@/lib/crm/data";
+import { exportLeads, stageLabels, CURRENT_WORKSPACE } from "@/lib/crm/data";
 import { canExportLeads } from "@/lib/crm/permissions";
 import { TEAM_NAMES } from "@/lib/crm/labels";
 
@@ -17,7 +17,7 @@ export async function GET() {
   let rows: Awaited<ReturnType<typeof exportLeads>>;
   let stages: Map<string, string>;
   try {
-    rows = await exportLeads(profile.id);
+    rows = await exportLeads(profile.id, CURRENT_WORKSPACE);
     stages = await stageLabels();
   } catch {
     return new Response("The export could not be created.", { status: 500 });

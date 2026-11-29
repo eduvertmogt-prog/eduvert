@@ -7,7 +7,7 @@ import { ChoiceGroup } from "@/components/admin/choice";
 import { InputField, SelectField } from "@/components/admin/field";
 import { Button } from "@/components/admin/button";
 import { Sheet, PrimaryButton } from "@/components/admin/sheet";
-import { QUALITY_OPTIONS, STATUS_OPTIONS } from "@/lib/crm/labels";
+import { QUALITY_OPTIONS } from "@/lib/crm/labels";
 
 /** Quick views, in the order the work happens. "Not yet called" and "No answer" match the Today groups of the same name. */
 const VIEWS = [
@@ -37,12 +37,12 @@ const SORTS = [
   { value: "updated", label: "Recently updated" },
 ];
 
-const SHEET_KEYS = ["status", "team", "quality", "assigned", "from", "to", "sort"] as const;
+const SHEET_KEYS = ["stage", "quality", "assigned", "from", "to", "sort"] as const;
 type SheetKey = (typeof SHEET_KEYS)[number];
 
 type Team = { id: string; name: string }[];
 
-/** EduVert teams the viewer works across (empty for someone in one team: no Team filter). */
+/** The current workspace's stages (key and name), for the Stage filter. */
 type CrmTeams = { id: string; name: string }[];
 
 type ToolbarState = { pending: boolean; navigate: (next: URLSearchParams) => void; team: Team; setTeam: (team: Team) => void; crmTeams: CrmTeams; setCrmTeams: (teams: CrmTeams) => void };
@@ -103,12 +103,10 @@ function dateLabel(value: string): string {
 }
 
 /** What each active sheet filter says, as a removable token. Sort is shown in the count line, not as a chip. */
-function activeFilters(params: URLSearchParams, team: Team): { key: SheetKey; text: string }[] {
+function activeFilters(params: URLSearchParams, team: Team, stages: CrmTeams): { key: SheetKey; text: string }[] {
   const chips: { key: SheetKey; text: string }[] = [];
-  const status = params.get("status");
-  if (status) chips.push({ key: "status", text: `Status: ${labelOf(STATUS_OPTIONS, status)}` });
-  const crmTeam = params.get("team");
-  if (crmTeam) chips.push({ key: "team", text: `Team: ${crmTeam === "sa" ? "Study Abroad" : crmTeam === "dm" ? "Digital Marketing" : crmTeam}` });
+  const stage = params.get("stage");
+  if (stage) chips.push({ key: "stage", text: `Stage: ${stages.find((item) => item.id === stage)?.name ?? stage}` });
   const quality = params.get("quality");
   if (quality) chips.push({ key: "quality", text: `Quality: ${labelOf(QUALITY_OPTIONS, quality)}` });
   const assigned = params.get("assigned");
@@ -137,7 +135,7 @@ export function LeadsToolbar() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const timer = useRef<number>(0);
   const view = params.get("view") || "all";
-  const chips = activeFilters(params, team);
+  const chips = activeFilters(params, team, crmTeams);
   const extraCount = chips.length;
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -305,10 +303,7 @@ function FilterSheet({ open, onClose, params, team, crmTeams, onApply }: { open:
           onClose();
         }}
       >
-        <SelectField name="status" label="Sales status" defaultValue={params.get("status") ?? ""} options={[{ value: "", label: "Any" }, ...STATUS_OPTIONS]} />
-        {crmTeams.length > 1 ? (
-          <SelectField name="team" label="Team" defaultValue={params.get("team") ?? ""} options={[{ value: "", label: "Any" }, ...crmTeams.map((item) => ({ value: item.id, label: item.name }))]} />
-        ) : null}
+        <SelectField name="stage" label="Stage" defaultValue={params.get("stage") ?? ""} options={[{ value: "", label: "Any" }, ...crmTeams.map((item) => ({ value: item.id, label: item.name }))]} />
         <SelectField name="quality" label="Lead quality" defaultValue={params.get("quality") ?? ""} options={[{ value: "", label: "Any" }, ...QUALITY_OPTIONS]} />
         {team.length > 0 ? (
           <SelectField className="col-span-2" name="assigned" label="Owner" defaultValue={params.get("assigned") ?? ""} options={[{ value: "", label: "Anyone" }, ...team.map((member) => ({ value: member.id, label: member.name }))]} />

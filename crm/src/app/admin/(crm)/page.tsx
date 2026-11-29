@@ -1,10 +1,9 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { HomeSkeleton, HomeView } from "@/components/admin/views/home-view";
-import { worksAcrossTeams } from "@/lib/crm/rules";
 import { Page } from "@/components/admin/ui";
 import { requireProfile, viewerIdForRead } from "@/lib/crm/auth";
-import { dashboardData } from "@/lib/crm/data";
+import { dashboardData, CURRENT_WORKSPACE } from "@/lib/crm/data";
 
 type SearchParams = Promise<{ scope?: string }>;
 
@@ -24,6 +23,6 @@ async function Home({ searchParams }: { searchParams: SearchParams }) {
   const scope = rawScope === "mine" ? "mine" : "all";
   // Visibility is resolved inside the query from the session's user id, so the profile check and the query run together.
   const viewerId = await viewerIdForRead();
-  const [profile, data] = await Promise.all([requireProfile(), dashboardData(scope, viewerId)]);
-  return <HomeView data={data} mine={scope === "mine"} profileId={profile.id} canClaim={profile.permissions.includes("leads.claim")} showTeam={worksAcrossTeams(profile)} />;
+  const [profile, data] = await Promise.all([requireProfile(), dashboardData(scope, viewerId, CURRENT_WORKSPACE)]);
+  return <HomeView data={data} mine={scope === "mine"} profileId={profile.id} canClaim={profile.permissions.includes("leads.claim")} />;
 }

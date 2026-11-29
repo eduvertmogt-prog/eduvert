@@ -28,12 +28,7 @@ function listHref(filters: Required<LeadFilters>, override: Partial<Record<keyof
   return query ? `/admin/leads?${query}` : "/admin/leads";
 }
 
-const CRM_TEAMS = [
-  { id: "dm", name: "Digital Marketing" },
-  { id: "sa", name: "Study Abroad" },
-];
-
-export function LeadResultsView({ result, filters, viewer, now, basePath, showTeam = false, entryTeams = [] }: { result: LeadResults; filters: Required<LeadFilters>; viewer: PermissionHolder; now: Date; basePath?: string; showTeam?: boolean; /** Teams this person may add enquiries to by hand (empty: no New enquiry button). */ entryTeams?: string[] }) {
+export function LeadResultsView({ result, filters, viewer, now, basePath, entryWorkspace = null }: { result: LeadResults; filters: Required<LeadFilters>; viewer: PermissionHolder; now: Date; basePath?: string; /** The workspace this person may add enquiries to by hand (null: no New enquiry button). */ entryWorkspace?: string | null }) {
   const pages = Math.max(1, Math.ceil(result.total / LEAD_PAGE_SIZE));
   const page = Math.min(result.page, pages);
   const start = result.total === 0 ? 0 : (page - 1) * LEAD_PAGE_SIZE + 1;
@@ -41,13 +36,13 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, showTe
   const hrefFor = (target: number) => listHref(filters, { page: String(target) });
   // The list the user came from travels in each link, so the lead page can later offer the next lead in it.
   const fromQuery = buildFromQuery("leads", { filters: { ...filters, page: String(page) } });
-  const hasOtherFilters = Boolean(filters.status || filters.team || filters.quality || filters.assigned || filters.from || filters.to || filters.view !== "all");
+  const hasOtherFilters = Boolean(filters.status || filters.stage || filters.quality || filters.assigned || filters.from || filters.to || filters.view !== "all");
 
   return (
     <ResultsFrame>
       <ScrollMemory />
       {/* The owner filter is offered only to people who can see team leads; for anyone else it could only narrow to their own. */}
-      <ProvideTeam team={can(viewer, "team.view_summary") ? result.team : []} crmTeams={showTeam ? CRM_TEAMS : []} />
+      <ProvideTeam team={can(viewer, "team.view_summary") ? result.team : []} crmTeams={result.stages} />
       <div className="flex min-h-11 items-center justify-between gap-3 px-4 lg:min-h-10 lg:px-0">
         {/* A div, not a p: the sort button brings a sheet (a dialog) with it. Only the count text is a live region. */}
         <div className="text-[13px] leading-[18px] text-ink-2 tabular-nums">
@@ -63,7 +58,7 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, showTe
           )}
         </div>
         <div className="-mr-3 flex items-center gap-1">
-          <NewEnquiryButton teams={entryTeams} />
+          <NewEnquiryButton workspace={entryWorkspace} />
           {can(viewer, "leads.claim") && can(viewer, "pool.view") ? <IncomingCallButton /> : null}
           {can(viewer, "leads.export") ? (
             <Button href="/admin/export" variant="quiet" size="s">
@@ -113,12 +108,12 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, showTe
           <div className="lg:hidden">
             <List inset>
               {result.rows.map((lead) => (
-                <LeadRow key={lead.id} lead={lead} now={now} basePath={basePath} fromQuery={fromQuery} canClaim={can(viewer, "leads.claim")} showTeam={showTeam} />
+                <LeadRow key={lead.id} lead={lead} now={now} basePath={basePath} fromQuery={fromQuery} canClaim={can(viewer, "leads.claim")} />
               ))}
             </List>
           </div>
           <div className="hidden lg:block">
-            <LeadTable rows={result.rows} now={now} fromQuery={fromQuery} sort={filters.sort} sortHref={(sort) => listHref(filters, { sort, page: "1" })} canClaim={can(viewer, "leads.claim")} showTeam={showTeam} />
+            <LeadTable rows={result.rows} now={now} fromQuery={fromQuery} sort={filters.sort} sortHref={(sort) => listHref(filters, { sort, page: "1" })} canClaim={can(viewer, "leads.claim")} />
           </div>
         </>
       ) : null}

@@ -19,27 +19,27 @@ type StudentRow = { key: number; name: string; program: string; intake: string }
  * entered once; they can be the student, or a parent (or guardian, sibling) enquiring for one or more students, each
  * with their own course or destination and intake. Saving uses the same matching as website enquiries.
  */
-export function NewEnquiryButton({ teams }: { teams: string[] }) {
+export function NewEnquiryButton({ workspace }: { workspace: string | null }) {
   const [open, setOpen] = useState(false);
-  if (teams.length === 0) return null;
+  if (!workspace) return null;
   return (
     <>
       <Button variant="secondary" size="s" onClick={() => setOpen(true)} data-testid="new-enquiry">
         <Plus aria-hidden="true" className="h-4 w-4" />
         New enquiry
       </Button>
-      {open ? <NewEnquirySheet teams={teams} onClose={() => setOpen(false)} /> : null}
+      {open ? <NewEnquirySheet team={workspace} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-function NewEnquirySheet({ teams, onClose }: { teams: string[]; onClose: () => void }) {
+/** Always saves into the current workspace, shown at the top of the sheet and on the Save button. */
+function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
   // One ID for this entry, kept until it is saved: pressing Save again cannot create a second copy.
   const entryId = useRef<string>(crypto.randomUUID());
   const nextKey = useRef(1);
-  const [team, setTeam] = useState(teams[0]);
   const [channel, setChannel] = useState("phone_call");
   const [forWhom, setForWhom] = useState<"self" | "other">("self");
   const [relationship, setRelationship] = useState("parent");
@@ -95,7 +95,7 @@ function NewEnquirySheet({ teams, onClose }: { teams: string[]; onClose: () => v
       onClose={onClose}
       footer={
         <Button variant="primary" size="l" block className="lg:w-auto" pending={busy} type="submit" form="new-enquiry-form">
-          {forWhom === "other" && students.length > 1 ? `Save ${students.length} enquiries` : "Save enquiry"}
+          {forWhom === "other" && students.length > 1 ? `Save ${students.length} enquiries to ${TEAM_NAME[team] ?? team}` : `Save to ${TEAM_NAME[team] ?? team}`}
         </Button>
       }
     >
@@ -107,9 +107,11 @@ function NewEnquirySheet({ teams, onClose }: { teams: string[]; onClose: () => v
           void save(event.currentTarget);
         }}
       >
-        {teams.length > 1 ? (
-          <ChoiceGroup legend="Team" name="team-choice" columns={2} options={teams.map((value) => ({ value, label: TEAM_NAME[value] ?? value }))} value={team} onChange={(value) => { setTeam(value); setStudents((rows) => rows.map((row) => ({ ...row, program: "" }))); }} />
-        ) : null}
+        <p className="flex items-center gap-2 rounded-lg border border-line-strong bg-sidebar px-3 py-2 text-[14px] leading-5 text-ink" data-testid="enquiry-workspace">
+          <span className="text-ink-2">Saving to</span>
+          <strong className="font-semibold">{TEAM_NAME[team] ?? team}</strong>
+          <span className="text-ink-3">· switch workspace to save elsewhere</span>
+        </p>
         <Field label="How did they get in touch?">
           {(control) => (
             <select value={channel} onChange={(event) => setChannel(event.currentTarget.value)} className={selectClass} {...control}>

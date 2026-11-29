@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import { BackButton } from "@/components/admin/back-button";
 import { ErrorState, Page, PageHeader, SectionLabel, Segmented, SkeletonLines } from "@/components/admin/ui";
 import { requireProfile } from "@/lib/crm/auth";
-import { pipelineReport } from "@/lib/crm/data";
+import { pipelineReport, CURRENT_WORKSPACE } from "@/lib/crm/data";
 import { formatInr } from "@/lib/crm/labels";
 import { qualificationRate } from "@/lib/crm/payment";
 
@@ -30,7 +30,7 @@ async function Insights({ searchParams }: { searchParams: SearchParams }) {
   const scope = rawScope === "mine" ? "mine" : "all";
   const profile = await requireProfile();
   // Without insights.team the server returns the person's own figures whichever scope is asked for.
-  const pipeline = await pipelineReport(scope, profile.id);
+  const pipeline = await pipelineReport(scope, profile.id, CURRENT_WORKSPACE);
   const team = pipeline.teamAllowed;
   const rate = qualificationRate(pipeline.completed, pipeline.qualified);
   return (

@@ -55,6 +55,7 @@ import {
 import { sessionUser } from "@/lib/crm/auth";
 import { CHANNELS, programmeFor } from "@/lib/crm/programmes";
 import { manualEnquiryRecord, normaliseEmail, normalisePhone } from "@/lib/db/intake";
+import { setWorkspaceRecord } from "@/lib/db/onboarding";
 import { saveTourRecord } from "@/lib/db/onboarding";
 import { TOUR_VERSION } from "@/lib/crm/tour";
 
@@ -1000,4 +1001,24 @@ export async function createManualEnquiry(formData: FormData): Promise<ManualEnq
 function derivedUuid(value: string): string {
   const hex = createHash("sha256").update(`eduvert-manual:${value}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/* Workspace ----------------------------------------------------------------------------------------------- */
+
+/**
+ * Switches the person's workspace (Digital Marketing or Study Abroad). Navigation only: the database refuses a team the
+ * person is not in, and every screen still checks access per case.
+ */
+export async function switchWorkspace(team: string): Promise<{ ok: boolean; error: string }> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  if (!/^[a-z][a-z0-9_]{1,15}$/.test(team)) return { ok: false, error: "Choose a workspace." };
+  try {
+    const outcome = await setWorkspaceRecord(profile.id, team);
+    if (outcome !== "saved") return { ok: false, error: "You don’t have access to that workspace." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "" };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
 }

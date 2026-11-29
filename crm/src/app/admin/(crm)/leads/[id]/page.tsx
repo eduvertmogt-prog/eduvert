@@ -5,6 +5,7 @@ import { BackButton } from "@/components/admin/back-button";
 import { SourceBack } from "@/components/admin/source-back";
 import { ErrorState } from "@/components/admin/ui";
 import { LeadDetailView, LeadSkeleton } from "@/components/admin/views/lead-detail-view";
+import { FollowWorkspace } from "@/components/admin/workspace-switcher";
 import { requireProfile, viewerIdForRead } from "@/lib/crm/auth";
 import { getLead } from "@/lib/crm/data";
 import { parseSource } from "@/lib/crm/source";
@@ -42,5 +43,11 @@ async function LeadDetail({ params, searchParams }: { params: Params; searchPara
   const [profile, detail] = await Promise.all([requireProfile(), getLead(id, viewerId, source ? { source, userId: viewerId } : null)]);
   if (detail.error) return <ErrorState retryHref={`/admin/leads/${id}`}>{detail.error}</ErrorState>;
   if (!detail.lead || detail.access === "none") notFound();
-  return <LeadDetailView detail={{ ...detail, lead: detail.lead }} profile={profile} now={new Date()} source={source} />;
+  return (
+    <>
+      {/* A case link opens in the case's own workspace. */}
+      <FollowWorkspace team={detail.lead.team_id} current={profile.workspace} />
+      <LeadDetailView detail={{ ...detail, lead: detail.lead }} profile={profile} now={new Date()} source={source} />
+    </>
+  );
 }

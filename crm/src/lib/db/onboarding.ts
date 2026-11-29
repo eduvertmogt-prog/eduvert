@@ -27,3 +27,9 @@ export async function associateCapacity(): Promise<number> {
   const rows = await query<{ cap: number }>(`select associate_capacity as cap from crm_settings where id = 1`);
   return Number(rows[0]?.cap ?? 20);
 }
+
+/** Saves the person's workspace; "forbidden" for a team they are not in. */
+export async function setWorkspaceRecord(userId: string, team: string): Promise<"saved" | "forbidden"> {
+  const rows = await query<{ outcome: "saved" | "forbidden" }>(`select crm_set_workspace($1::uuid, $2) as outcome`, [userId, team]);
+  return rows[0]?.outcome ?? "forbidden";
+}

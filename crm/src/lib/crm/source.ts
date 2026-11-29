@@ -16,7 +16,7 @@ export type DetailSource = {
   filters: Record<string, string>;
 };
 
-const LIST_KEYS = ["q", "view", "status", "team", "quality", "assigned", "sort", "page"] as const;
+const LIST_KEYS = ["q", "view", "status", "stage", "quality", "assigned", "sort", "page"] as const;
 
 export const SOURCE_NAME: Record<SourceKind, string> = { home: "Today", leads: "Leads", followups: "Follow-ups" };
 

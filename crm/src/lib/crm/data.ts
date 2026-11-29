@@ -97,8 +97,21 @@ function NEVER_CALLED(alias: string) {
  * is lead_directory with each row's access level for that viewer. Rows at access 'none' are never selected, and every
  * column above the row's level is selected as null, so a hidden value never leaves the database.
  */
-function viewerCte(param: string) {
-  return `v as (select * from crm_viewer(${param}::uuid))`;
+/** A team ID, the person's saved workspace ("current"), or null for every team the person may see (a single case). */
+export type Workspace = string | null;
+export const CURRENT_WORKSPACE = "current";
+
+/**
+ * The viewer, resolved inside the statement. With a workspace, the viewer is narrowed to that team (crm_viewer_in): lists,
+ * counts and reports then cover only that team. Narrowing can only remove access. The workspace is a team ID, checked
+ * here before it is written into the SQL.
+ */
+function viewerCte(param: string, workspace: Workspace = null) {
+  if (workspace == null) return `v as (select * from crm_viewer(${param}::uuid))`;
+  // The person's own saved workspace, resolved in the same statement (no extra round trip).
+  if (workspace === CURRENT_WORKSPACE) return `v as (select * from crm_viewer_in(${param}::uuid, crm_workspace(${param}::uuid)))`;
+  if (!/^[a-z][a-z0-9_]{1,15}$/.test(workspace)) throw new Error("Invalid workspace.");
+  return `v as (select * from crm_viewer_in(${param}::uuid, '${workspace}'))`;
 }
 const DIR_CTE = `dir as (
          select d.*, crm_access_level(v.id, v.team_full, v.team_summary, v.pool, d.assigned_to, d.status, v.teams, d.team_id) as access
@@ -223,6 +236,8 @@ export type LeadFilters = {
   status?: string;
   /** EduVert team (dm, sa); only meaningful for someone who works across teams. */
   team?: string;
+  /** A stage of the current workspace's pipeline. */
+  stage?: string;
   quality?: string;
   assigned?: string;
   from?: string;
@@ -423,6 +438,7 @@ export function normaliseLeadFilters(raw: Record<string, string | string[] | und
     view: (LEAD_VIEWS as readonly string[]).includes(view) ? view : "all",
     status: STATUSES.has(one(raw.status)) ? one(raw.status) : "",
     team: /^[a-z][a-z0-9_]{1,15}$/.test(one(raw.team)) ? one(raw.team) : "",
+    stage: /^[a-z][a-z0-9_]{1,39}$/.test(one(raw.stage)) ? one(raw.stage) : "",
     quality: QUALITIES.has(one(raw.quality)) ? one(raw.quality) : "",
     assigned: /^[0-9a-f-]{36}$/i.test(one(raw.assigned)) ? one(raw.assigned) : "",
     from: /^\d{4}-\d{2}-\d{2}$/.test(one(raw.from)) ? one(raw.from) : "",
@@ -499,6 +515,7 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
   if (filters.status) add(`dir.status = $#::lead_status`, filters.status);
   // Narrows within what the viewer may already see (access is decided per row above); never widens it.
   if (filters.team) add(`dir.team_id = $#`, filters.team);
+  if (filters.stage) add(`dir.stage_key = $#`, filters.stage);
   if (filters.quality) add(`${NOT_POOL} and dir.lead_quality = $#::lead_quality`, filters.quality);
   if (filters.assigned) add(`${NOT_POOL} and dir.assigned_to = $#::uuid`, filters.assigned);
   const fromBound = filters.from ? istDateBound(filters.from) : null;
@@ -519,12 +536,12 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
 }
 
 /** One page of the lead list for one viewer. Only rows the viewer may see, each at its access level. */
-export async function listLeads(filters: Required<LeadFilters>, viewerId: string) {
+export async function listLeads(filters: Required<LeadFilters>, viewerId: string, workspace: Workspace) {
   const page = Number(filters.page) || 1;
   const { clause, params, sort } = leadQuerySql(filters, viewerId, 1);
   try {
-    const [payload] = await query<{ total: number; rows: unknown; team: unknown }>(
-      `with ${viewerCte("$1")}, ${DIR_CTE},
+    const [payload] = await query<{ total: number; rows: unknown; team: unknown; stages: unknown }>(
+      `with ${viewerCte("$1", workspace)}, ${DIR_CTE},
        filtered as (select * from dir ${clause})
        select
          (select count(*)::int from filtered) as total,
@@ -537,18 +554,22 @@ export async function listLeads(filters: Required<LeadFilters>, viewerId: string
            ) p
          ), '[]'::json) as rows,
          coalesce((select json_agg(json_build_object('id', id::text, 'name', name) order by name) from member_names m where exists (select 1 from v)
-           and ((select teams from v) is null or crm_viewer_teams(m.id) is null or crm_viewer_teams(m.id) && (select teams from v))), '[]'::json) as team`,
+           and ((select teams from v) is null or crm_viewer_teams(m.id) is null or crm_viewer_teams(m.id) && (select teams from v))), '[]'::json) as team,
+         -- The workspace's stages, for the Stage filter (only when the list covers exactly one team).
+         coalesce((select json_agg(json_build_object('id', ps.key, 'name', ps.label) order by ps.position) from pipeline_stages ps
+           where ps.active and cardinality((select teams from v)) = 1 and ps.team_id = (select teams[1] from v)), '[]'::json) as stages`,
       [viewerId, ...params],
     );
     return {
       rows: asRecords(payload?.rows).map(listRow),
       total: countOf(payload?.total),
       team: members(payload?.team),
+      stages: members(payload?.stages),
       page,
       error: "",
     };
   } catch {
-    return { rows: [] as LeadListRow[], total: 0, team: [] as Member[], page, error: "The lead list could not be loaded." };
+    return { rows: [] as LeadListRow[], total: 0, team: [] as Member[], stages: [] as Member[], page, error: "The lead list could not be loaded." };
   }
 }
 
@@ -847,11 +868,11 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
  * "Not yet called"), among the cases this person may see at all (their own, unclaimed ones in their teams, and team cases
  * when they see the team). `overdue` counts those waiting more than 24 hours.
  */
-export async function unhandledCounts(viewerId: string): Promise<{ total: number; overdue: number }> {
+export async function unhandledCounts(viewerId: string, workspace: Workspace): Promise<{ total: number; overdue: number }> {
   if (!/^[0-9a-f-]{36}$/i.test(viewerId)) return { total: 0, overdue: 0 };
   try {
     const [row] = await query<{ total: number; overdue: number }>(
-      `with ${viewerCte("$1")}, ${VIS_CTE}
+      `with ${viewerCte("$1", workspace)}, ${VIS_CTE}
        select count(*)::int as total,
               count(*) filter (where coalesce(l.completed_at, l.created_at) < now() - interval '24 hours')::int as overdue
        from leads l join vis on vis.lead_id = l.id
@@ -947,13 +968,13 @@ function attentionCtes({ now, end, assignee }: { now: string; end: string; assig
  *
  * Only leads the viewer may see take part (team leads only with reports.team), so every count is a count of visible leads.
  */
-export async function dashboardData(scope: "all" | "mine", viewerId: string) {
+export async function dashboardData(scope: "all" | "mine", viewerId: string, workspace: Workspace) {
   const now = new Date();
   const today = istDayRange(now);
   const assignee = scope === "mine" ? viewerId : null;
   try {
     const [payload] = await query<{ snapshot: Record<string, unknown> }>(
-      `with ${viewerCte("$4")}, ${VIS_CTE}, ${attentionCtes({ now: "$1", end: "$2", assignee: "$3" })}
+      `with ${viewerCte("$4", workspace)}, ${VIS_CTE}, ${attentionCtes({ now: "$1", end: "$2", assignee: "$3" })}
        select json_build_object(
          'newLeads', (select count(*)::int from scoped where status = 'new' and form_status = 'complete'),
          'incomplete', (select count(*)::int from scoped where form_status = 'incomplete' and status not in ('won', 'lost')),
@@ -1088,13 +1109,13 @@ const FOLLOW_COLUMNS = `id::text, lead_id::text, access, due_at, case when acces
  * Only follow-ups on leads the viewer sees in full or summary (team leads only with reports.team); notes, phone numbers and
  * versions only with full access.
  */
-export async function followUpBoard(scope: "all" | "mine", viewerId: string) {
+export async function followUpBoard(scope: "all" | "mine", viewerId: string, workspace: Workspace) {
   const now = new Date();
   const today = istDayRange(now);
   const assignee = scope === "mine" ? viewerId : null;
   try {
     const [payload] = await query<{ board: Record<string, unknown> }>(
-      `with ${viewerCte("$4")}, ${VIS_CTE},
+      `with ${viewerCte("$4", workspace)}, ${VIS_CTE},
        follow as (
          select af.*, vis.access, f.updated_at::text as version, lo.name as lead_owner_name, ld.updated_at::text as lead_version,
            (select ps.label from pipeline_stages ps where ps.team_id = ld.team_id and ps.key = ld.stage_key) as stage_label,
@@ -1165,15 +1186,20 @@ export type Viewer = {
   permissions: PermissionKey[];
   /** EduVert teams the person works in; null with teams.all (every team). */
   teams: string[] | null;
+  /** The workspace (team) the person is working in now, and every team they may switch to, in display order. */
+  workspace: string | null;
+  workspaces: string[];
 };
 
 /** The signed-in person and their effective permissions, or null for a missing or inactive profile. One statement. */
 export async function loadViewer(userId: string): Promise<Viewer | null> {
   if (!/^[0-9a-f-]{36}$/i.test(userId)) return null;
-  const rows = await query<{ id: string; name: string; email: string; role: string; permissions: string[] | null; teams: string[] | null }>(
+  const rows = await query<{ id: string; name: string; email: string; role: string; permissions: string[] | null; teams: string[] | null; workspace: string | null; workspaces: string[] | null }>(
     `select p.id::text, p.name, p.email, p.crm_role::text as role,
        array(select e.key from crm_effective_permissions(p.id) e where e.granted) as permissions,
-       crm_viewer_teams(p.id) as teams
+       crm_viewer_teams(p.id) as teams,
+       crm_workspace(p.id) as workspace,
+       array(select t.id from teams t where crm_in_team(p.id, t.id) order by t.sort, t.id) as workspaces
      from profiles p where p.id = $1::uuid and p.is_active`,
     [userId],
   );
@@ -1186,19 +1212,21 @@ export async function loadViewer(userId: string): Promise<Viewer | null> {
     role: row.role,
     permissions: (row.permissions ?? []) as PermissionKey[],
     teams: Array.isArray(row.teams) ? row.teams.map(String) : null,
+    workspace: row.workspace ?? null,
+    workspaces: Array.isArray(row.workspaces) ? row.workspaces.map(String) : [],
   };
 }
 
 /* Export and Insights ---------------------------------------------------------------------------------- */
 
 /** Leads the viewer may see, each at its access level. Refused without leads.export. */
-export async function exportLeads(viewerId: string) {
+export async function exportLeads(viewerId: string, workspace: Workspace) {
   const allowed = await query<{ ok: boolean }>(`select crm_perm($1::uuid, 'leads.export') as ok`, [viewerId]);
   if (!allowed[0]?.ok) throw new Error("Export not permitted.");
   const rows: LeadDirectoryRow[] = [];
   for (let offset = 0; offset < 10000; offset += 500) {
     const page = await query<Record<string, unknown>>(
-      `with ${viewerCte("$1")}, ${DIR_CTE}
+      `with ${viewerCte("$1", workspace)}, ${DIR_CTE}
        select ${directorySelect("dir")} from dir where dir.access <> 'none' order by dir.created_at desc limit 500 offset $2`,
       [viewerId, offset],
     );
@@ -1215,14 +1243,14 @@ export async function stageLabels(): Promise<Map<string, string>> {
 }
 
 /** Pipeline totals. "all" is the whole pipeline only with insights.team; otherwise it is the viewer's own leads. */
-export async function pipelineReport(scope: "all" | "mine", viewerId: string) {
+export async function pipelineReport(scope: "all" | "mine", viewerId: string, workspace: Workspace) {
   const params = [viewerId, scope === "all"];
   const filter = `exists (select 1 from v) and ((select teams from v) is null or team_id = any (coalesce((select teams from v), '{}'::text[])))
     and (($2::boolean and (select insights_team from v)) or assigned_to = (select id from v))`;
   try {
     const [totals, campaigns, team] = await Promise.all([
       query<{ completed: number; qualified: number; paying: number; revenue: string | number | null; won: number }>(
-        `with ${viewerCte("$1")}
+        `with ${viewerCte("$1", workspace)}
          select
            count(*) filter (where form_status = 'complete')::int as completed,
            count(*) filter (where first_qualified_at is not null)::int as qualified,
@@ -1234,7 +1262,7 @@ export async function pipelineReport(scope: "all" | "mine", viewerId: string) {
         params,
       ),
       query<{ campaign: string; total: number }>(
-        `with ${viewerCte("$1")}
+        `with ${viewerCte("$1", workspace)}
          select coalesce(nullif(utm_campaign, ''), 'Not captured') as campaign, count(*)::int as total
          from leads
          where form_status = 'complete' and ${filter}

@@ -11,7 +11,7 @@ import { ToastProvider } from "@/components/admin/toast";
  *
  * Phones and tablets: content, then a four-tab bar. From 1024px: a 224px ink rail with the wordmark.
  */
-export function AdminShell({ profile, children, base, todayBadge }: { profile: ReactNode; children: ReactNode; base?: string; /** Server-rendered count of enquiries not yet handled, shown on Today. */ todayBadge?: ReactNode }) {
+export function AdminShell({ profile, children, base, todayBadge, workspace, workspaceBar }: { profile: ReactNode; children: ReactNode; base?: string; /** Server-rendered count of enquiries not yet handled, shown on Today. */ todayBadge?: ReactNode; /** The workspace selector, in the rail (desktop) and in a top bar (phone and tablet). */ workspace?: ReactNode; workspaceBar?: ReactNode }) {
   return (
     <ToastProvider>
       <SkipLink />
@@ -20,6 +20,7 @@ export function AdminShell({ profile, children, base, todayBadge }: { profile: R
           <div className="flex h-16 shrink-0 items-center px-5">
             <Image src="/logo.png" alt="EduVert Admissions CRM" width={1080} height={316} className="h-auto w-[112px]" priority />
           </div>
+          {workspace ? <div className="shrink-0 border-b border-line pb-1">{workspace}</div> : null}
           <nav className="grid gap-0.5 p-2" aria-label="CRM">
             <Suspense fallback={<NavFallback variant="side" />}>
               <SideNav base={base} todayBadge={todayBadge} />
@@ -27,7 +28,10 @@ export function AdminShell({ profile, children, base, todayBadge }: { profile: R
           </nav>
           <div className="mt-auto h-16 shrink-0 border-t border-line">{profile}</div>
         </aside>
-        <div className="min-w-0 overflow-x-clip pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-10">{children}</div>
+        <div className="min-w-0 overflow-x-clip pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-10">
+          {workspaceBar ? <div className="sticky top-0 z-30 border-b border-line bg-card lg:hidden">{workspaceBar}</div> : null}
+          {children}
+        </div>
         <Suspense fallback={<NavFallback variant="bottom" />}>
           <BottomNav base={base} todayBadge={todayBadge} />
         </Suspense>

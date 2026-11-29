@@ -9,11 +9,22 @@ import { signOut } from "@/lib/crm/actions";
 import { GuidedTour } from "@/components/admin/guided-tour";
 import { TOUR_VERSION, tourSteps } from "@/lib/crm/tour";
 import { associateCapacity, tourRecord } from "@/lib/db/onboarding";
-import { unhandledCounts } from "@/lib/crm/data";
+import { unhandledCounts, CURRENT_WORKSPACE } from "@/lib/crm/data";
+import { WorkspaceSwitcher } from "@/components/admin/workspace-switcher";
 
 export default function CrmLayout({ children }: { children: ReactNode }) {
   return (
     <AdminShell
+      workspace={
+        <Suspense fallback={<div className="h-14" />}>
+          <WorkspaceSlot variant="rail" />
+        </Suspense>
+      }
+      workspaceBar={
+        <Suspense fallback={<div className="h-12" />}>
+          <WorkspaceSlot variant="bar" />
+        </Suspense>
+      }
       todayBadge={
         <Suspense fallback={null}>
           <UnhandledBadge />
@@ -28,6 +39,14 @@ export default function CrmLayout({ children }: { children: ReactNode }) {
   );
 }
 
+/** The workspace selector for this person: only the teams they may work in. */
+async function WorkspaceSlot({ variant }: { variant: "rail" | "bar" }) {
+  await connection();
+  const profile = await requireProfile();
+  if (!profile.workspace) return null;
+  return <WorkspaceSwitcher current={profile.workspace} options={profile.workspaces} variant={variant} />;
+}
+
 /**
  * Enquiries not handled yet (never called), on the Today item. Red when any has waited more than 24 hours. Nothing when
  * there are none, so the badge only appears when it means something.
@@ -35,7 +54,7 @@ export default function CrmLayout({ children }: { children: ReactNode }) {
 async function UnhandledBadge() {
   await connection();
   const profile = await requireProfile();
-  const { total, overdue } = await unhandledCounts(profile.id);
+  const { total, overdue } = await unhandledCounts(profile.id, CURRENT_WORKSPACE);
   if (total === 0) return null;
   const label = overdue > 0 ? `${total} not yet called, ${overdue} waiting over a day` : `${total} not yet called`;
   return (
