@@ -622,7 +622,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
   /* Accounts ---------------------------------------------------------------------------------------------- */
 
   describe("accounts and invitations", () => {
-    test("invitation lifecycle: valid, wrong email, unverified, used, revoked, expired", async () => {
+    test("invitation lifecycle: valid, used, revoked, expired", async () => {
       const email = `invitee-${RUN.toLowerCase()}@roles-qa.example.com`;
       const invite = await admin.createInvitation({ actorId: people.founderA, email, name: "Invitee", role: "sales_manager", teams: ["dm"] });
       assert.equal(invite.outcome, "invited");
@@ -630,25 +630,23 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       const stored = await sql<{ token_hash: string }>(`select token_hash from crm_invitations where id = $1::uuid`, [invite.invitationId]);
       assert.notEqual(stored[0].token_hash, invite.token, "only the hash is stored");
       const userId = randomUUID();
-      assert.equal((await admin.acceptInvitation({ token: "not-a-real-token", userId, email, verified: true })).outcome, "invalid");
-      assert.equal((await admin.acceptInvitation({ token: invite.token as string, userId, email: "someone-else@example.com", verified: true })).outcome, "email_mismatch");
-      assert.equal((await admin.acceptInvitation({ token: invite.token as string, userId, email, verified: false })).outcome, "unverified");
+      assert.equal((await admin.acceptInvitationWithPasswordRecord({ token: "not-a-real-token", userId, passwordHash: "x".repeat(40) })).outcome, "invalid");
       assert.equal(await data.loadViewer(userId), null, "nothing is created before a valid acceptance");
-      const accepted = await admin.acceptInvitation({ token: invite.token as string, userId, email: email.toUpperCase(), verified: true });
+      const accepted = await admin.acceptInvitationWithPasswordRecord({ token: invite.token as string, userId, passwordHash: "x".repeat(40) });
       assert.equal(accepted.outcome, "accepted");
       extraPeople.push(userId);
       const viewer = await data.loadViewer(userId);
       assert.equal(viewer?.role, "sales_manager");
-      assert.equal((await admin.acceptInvitation({ token: invite.token as string, userId: randomUUID(), email, verified: true })).outcome, "used");
+      assert.equal((await admin.acceptInvitationWithPasswordRecord({ token: invite.token as string, userId: randomUUID(), passwordHash: "x".repeat(40) })).outcome, "used");
 
       const revokedInvite = await admin.createInvitation({ actorId: people.founderB, email: `revoked-${RUN.toLowerCase()}@roles-qa.example.com`, name: "Revoked", role: "sales_associate", teams: ["dm"] });
       assert.equal(await admin.revokeInvitation(people.founderA, revokedInvite.invitationId as string), "revoked");
-      assert.equal((await admin.acceptInvitation({ token: revokedInvite.token as string, userId: randomUUID(), email: `revoked-${RUN.toLowerCase()}@roles-qa.example.com`, verified: true })).outcome, "revoked");
+      assert.equal((await admin.acceptInvitationWithPasswordRecord({ token: revokedInvite.token as string, userId: randomUUID(), passwordHash: "x".repeat(40) })).outcome, "revoked");
 
       const expiredEmail = `expired-${RUN.toLowerCase()}@roles-qa.example.com`;
       const expired = await admin.createInvitation({ actorId: people.founderA, email: expiredEmail, name: "Expired", role: "sales_associate", teams: ["dm"] });
       await sql(`update crm_invitations set created_at = now() - interval '10 days', expires_at = now() - interval '1 second' where id = $1::uuid`, [expired.invitationId]);
-      assert.equal((await admin.acceptInvitation({ token: expired.token as string, userId: randomUUID(), email: expiredEmail, verified: true })).outcome, "expired");
+      assert.equal((await admin.acceptInvitationWithPasswordRecord({ token: expired.token as string, userId: randomUUID(), passwordHash: "x".repeat(40) })).outcome, "expired");
 
       assert.equal((await admin.createInvitation({ actorId: people.founderA, email, name: "Again", role: "founder", teams: ["dm"] })).outcome, "email_in_use");
       const audit = await sql<{ kinds: string[] }>(`select array_agg(distinct change_kind) as kinds from crm_permission_changes where target_invitation_id = any($1::uuid[])`, [[invite.invitationId, revokedInvite.invitationId]]);
@@ -659,7 +657,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       const email = `second-founder-${RUN.toLowerCase()}@roles-qa.example.com`;
       const invite = await admin.createInvitation({ actorId: people.founderA, email, name: "Second Founder", role: "founder", teams: ["dm"] });
       const userId = randomUUID();
-      assert.equal((await admin.acceptInvitation({ token: invite.token as string, userId, email, verified: true })).outcome, "accepted");
+      assert.equal((await admin.acceptInvitationWithPasswordRecord({ token: invite.token as string, userId, passwordHash: "x".repeat(40) })).outcome, "accepted");
       extraPeople.push(userId);
       for (const permission of access.PERMISSIONS) assert.equal(await perm(userId, permission.key), true, permission.key);
     });

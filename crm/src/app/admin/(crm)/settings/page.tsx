@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
 import { ChartColumn, ChevronRight, Compass, Settings as SettingsIcon, UsersRound, CalendarRange } from "lucide-react";
+import { ChangePasswordForm } from "@/components/admin/auth-forms";
 import { SignOutButton } from "@/components/admin/sign-out-button";
 import { RequestList } from "@/components/admin/team-settings";
 import { Page, PageHeader, SectionLabel, SkeletonLines } from "@/components/admin/ui";
@@ -77,6 +78,11 @@ async function Settings() {
         </li>
       </ul>
 
+      <SectionLabel>Password</SectionLabel>
+      <div className="border-b border-line px-4 py-4 lg:px-0">
+        <ChangePasswordForm email={profile.email} />
+      </div>
+
       <SectionLabel>Getting started</SectionLabel>
       <ul className="divide-y divide-line border-b border-line">
         <li>
@@ -132,7 +138,7 @@ async function Settings() {
         <Fact>Stage changes, quality, Done and Move can be undone for a few seconds. Call logs, notes, owner changes, qualification, fees and payments can’t.</Fact>
         <Fact>Payments are recorded under Fees on the case: deposits and instalments against the agreed fee. They never change the stage, and a mistake is voided with a reason, not deleted.</Fact>
         <Fact>Won and lost leads stay in the CRM and leave the follow-up lists. Reopen brings them back.</Fact>
-        {admin ? <Fact>People join by invitation only. Create one under Team & Permissions and send them the link; they sign in once with that Google account.</Fact> : null}
+        {admin ? <Fact>People join by invitation only. Send one under Team & Permissions: they get an email with a link to choose their own password. Nobody else ever sees it.</Fact> : null}
       </ul>
     </div>
   );

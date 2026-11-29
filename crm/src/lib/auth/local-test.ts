@@ -3,7 +3,7 @@ import { APIError, createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 
 /**
- * LOCAL DEVELOPMENT ONLY. Signs in as a seeded, fictional CRM member without Google, so workflows can be checked on a
+ * LOCAL DEVELOPMENT ONLY. Signs in as a seeded, fictional CRM member without a password, so workflows can be checked on a
  * laptop. Added to Better Auth only when localTestAuthEnabled() holds (explicit flag, not production, local database,
  * localhost address), and its route is reachable only under the same condition (isOpenAuthRoute).
  *

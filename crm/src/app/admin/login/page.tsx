@@ -3,15 +3,14 @@ import { connection } from "next/server";
 import { redirect } from "next/navigation";
 import Image from "next/image";
 import { Button } from "@/components/admin/button";
-import { LoginForm } from "@/components/admin/login-form";
-import { loginErrorNotice } from "@/lib/auth/login-errors";
+import { SignInForm } from "@/components/admin/auth-forms";
 import { crmConfigured } from "@/lib/auth/server";
 import { currentProfile, sessionUser } from "@/lib/crm/auth";
 import { LocalTestSignIn } from "@/components/admin/local-test-sign-in";
 import { localTestIdentities } from "@/lib/auth/local-identities";
 import { localTestAuthEnabled } from "@/lib/db/local";
 
-type Params = Promise<{ denied?: string; error?: string; cleared?: string }>;
+type Params = Promise<{ denied?: string; cleared?: string }>;
 
 export default function LoginPage({ searchParams }: { searchParams: Params }) {
   return (
@@ -55,20 +54,12 @@ async function LoginScreen({ searchParams }: { searchParams: Params }) {
   if (profile) redirect("/admin");
   const signedIn = Boolean(await sessionUser());
   if (signedIn && params.cleared !== "1") redirect("/admin/logout");
-  let notice = "";
-  let remedy = "";
-  if (params.denied === "1") {
-    notice = "The Google account you used doesn’t have access to the CRM.";
-    remedy = "Access is by invitation from a Founder. If you were invited, open your invitation link and sign in with the invited Google account.";
-  } else {
-    // Set by the auth service when sign-in fails after Google returns; Google did start, so say what happened.
-    const failed = loginErrorNotice(params.error);
-    if (failed) ({ notice, remedy } = failed);
-  }
+  // ?denied=1: a session was refused (for example a deactivated account), so say so once.
+  const notice = params.denied === "1" ? "This account can’t sign in. Ask a Founder." : "";
   const identities = localTestAuthEnabled() ? await localTestIdentities() : [];
   return (
     <LoginFrame>
-      <LoginForm notice={notice} remedy={remedy} />
+      <SignInForm notice={notice} />
       {identities.length ? <LocalTestSignIn identities={identities} /> : null}
     </LoginFrame>
   );

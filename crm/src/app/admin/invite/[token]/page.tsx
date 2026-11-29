@@ -3,7 +3,8 @@ import { Suspense } from "react";
 import { connection } from "next/server";
 import { AuthFrame } from "@/components/admin/auth-frame";
 import { Button } from "@/components/admin/button";
-import { InviteStart } from "@/components/admin/invite-flow";
+import { SetPasswordForm } from "@/components/admin/auth-forms";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 import { ROLE_LABEL } from "@/lib/crm/access";
 import { invitationPreview } from "@/lib/db/admin";
 
@@ -30,8 +31,8 @@ const CLOSED: Record<string, string> = {
 async function Invite({ params }: { params: Params }) {
   await connection();
   const { token } = await params;
-  const preview = await invitationPreview(token).catch(() => ({ state: "invalid" as const, role: null, name: null }));
-  if (preview.state !== "open" || !preview.role) {
+  const preview = await invitationPreview(token).catch(() => ({ state: "invalid" as const, role: null, name: null, email: null, teams: [] as string[] }));
+  if (preview.state !== "open" || !preview.role || !preview.email) {
     return (
       <AuthFrame>
         <div className="grid gap-2">
@@ -50,11 +51,12 @@ async function Invite({ params }: { params: Params }) {
     <AuthFrame>
       <div className="grid gap-2">
         <p className="text-[15px] leading-[22px] font-semibold text-ink">
-          {preview.name ? `${preview.name}, you’re` : "You’re"} invited to join as {ROLE_LABEL[preview.role]}.
+          {preview.name ? `${preview.name}, you’re` : "You’re"} invited to join as {ROLE_LABEL[preview.role]}
+          {preview.teams.length ? ` (${preview.teams.map((team) => WORKSPACE_NAME[team] ?? team).join(" and ")})` : ""}.
         </p>
-        <p className="text-[14px] leading-5 text-ink-2">Sign in with the Google account this invitation was sent to. The link works once.</p>
+        <p className="text-[14px] leading-5 text-ink-2">Choose a password to finish. You’ll sign in with this email and that password. This link works once.</p>
       </div>
-      <InviteStart token={token} />
+      <SetPasswordForm token={token} email={preview.email} />
     </AuthFrame>
   );
 }

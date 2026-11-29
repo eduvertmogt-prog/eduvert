@@ -33,29 +33,54 @@ export async function revokeInvitation(actorId: string, invitationId: string): P
   return rows[0]?.outcome ?? "not_pending";
 }
 
-export type AcceptOutcome = "accepted" | "invalid" | "expired" | "revoked" | "used" | "email_mismatch" | "unverified" | "already_member" | "email_in_use";
+export type PasswordAcceptOutcome = "accepted" | "invalid" | "expired" | "revoked" | "used" | "email_in_use";
 
-export async function acceptInvitation(input: { token: string; userId: string; email: string; verified: boolean }): Promise<{ outcome: AcceptOutcome; role: Role | null }> {
-  if (!/^[A-Za-z0-9_-]{20,100}$/.test(input.token)) return { outcome: "invalid", role: null };
-  const rows = await query<{ o_outcome: AcceptOutcome; o_role: Role | null }>(
-    `select o_outcome, o_role::text as o_role from crm_accept_invitation($1, $2::uuid, $3, $4)`,
-    [hashInvitationToken(input.token), input.userId, input.email, input.verified],
+/** Accepts an invitation with a password the person chose (already hashed). One transaction; see migration 0007. */
+export async function acceptInvitationWithPasswordRecord(input: { token: string; userId: string; passwordHash: string }): Promise<{ outcome: PasswordAcceptOutcome; email: string | null }> {
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(input.token)) return { outcome: "invalid", email: null };
+  const rows = await query<{ o_outcome: PasswordAcceptOutcome; o_email: string | null }>(
+    `select o_outcome, o_email from crm_accept_invitation_password($1, $2::uuid, $3)`,
+    [hashInvitationToken(input.token), input.userId, input.passwordHash],
   );
-  return { outcome: rows[0]?.o_outcome ?? "invalid", role: rows[0]?.o_role ?? null };
+  return { outcome: rows[0]?.o_outcome ?? "invalid", email: rows[0]?.o_email ?? null };
 }
 
-/** What an invitation link shows before sign-in: only whether it can still be used, and the role. Never the email. */
-export async function invitationPreview(token: string): Promise<{ state: "open" | "expired" | "revoked" | "used" | "invalid"; role: Role | null; name: string | null }> {
-  if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return { state: "invalid", role: null, name: null };
-  const rows = await query<{ state: "open" | "expired" | "revoked" | "used"; role: Role; name: string }>(
+/** An open invitation's details for the admin who resends it (Founders only, checked in SQL). */
+export async function invitationForResend(actorId: string, invitationId: string): Promise<{ email: string; name: string; role: Role; teams: string[] } | null> {
+  const rows = await query<{ email: string; name: string; role: Role; teams: string[] }>(
+    `select email, name, crm_role::text as role, team_ids as teams from crm_invitations
+     where id = $2::uuid and accepted_at is null and revoked_at is null and crm_is_admin($1::uuid)`,
+    [actorId, invitationId],
+  );
+  return rows[0] ?? null;
+}
+
+export async function revokeSessionsRecord(actorId: string, targetId: string): Promise<string> {
+  const rows = await query<{ outcome: string }>(`select crm_revoke_sessions($1::uuid, $2::uuid) as outcome`, [actorId, targetId]);
+  return rows[0]?.outcome ?? "not_found";
+}
+
+export async function passwordResetTarget(actorId: string, targetId: string): Promise<{ outcome: string; email: string | null }> {
+  const rows = await query<{ o_outcome: string; o_email: string | null }>(`select o_outcome, o_email from crm_password_reset_target($1::uuid, $2::uuid)`, [actorId, targetId]);
+  return { outcome: rows[0]?.o_outcome ?? "not_found", email: rows[0]?.o_email ?? null };
+}
+
+export async function recordInviteSent(actorId: string, invitationId: string) {
+  await query(`insert into crm_permission_changes (actor_id, change_kind, target_invitation_id) values ($1::uuid, 'invite_sent', $2::uuid)`, [actorId, invitationId]);
+}
+
+export async function invitationPreview(token: string): Promise<{ state: "open" | "expired" | "revoked" | "used" | "invalid"; role: Role | null; name: string | null; email: string | null; teams: string[] }> {
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return { state: "invalid", role: null, name: null, email: null, teams: [] };
+  const rows = await query<{ state: "open" | "expired" | "revoked" | "used"; role: Role; name: string; email: string; teams: string[] }>(
     `select case when accepted_at is not null then 'used' when revoked_at is not null then 'revoked' when expires_at <= now() then 'expired' else 'open' end as state,
-       crm_role::text as role, name
+       crm_role::text as role, name, email, team_ids as teams
      from crm_invitations where token_hash = $1`,
     [hashInvitationToken(token)],
   );
   const row = rows[0];
-  if (!row) return { state: "invalid", role: null, name: null };
-  return { state: row.state, role: row.role, name: row.state === "open" ? row.name : null };
+  if (!row) return { state: "invalid", role: null, name: null, email: null, teams: [] };
+  const open = row.state === "open";
+  return { state: row.state, role: row.role, name: open ? row.name : null, email: open ? row.email : null, teams: open ? row.teams : [] };
 }
 
 type Simple = "saved" | "forbidden" | "self" | "not_found" | "unchanged" | "last_founder" | "invalid" | "unknown" | "locked";

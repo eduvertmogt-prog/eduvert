@@ -167,7 +167,7 @@ export function tourSteps(input: TourInput): TourStep[] {
       path: "/admin/settings/team",
       anchor: "invite",
       title: "Invite someone",
-      body: "People join by invitation only. Choose their role, create the invitation, and send them the link yourself; they sign in once with that exact Google account. Nothing is sent from here during this tour.",
+      body: "People join by invitation only. Choose their role and send the invitation: they get an email with a link to choose their own password. Nothing is sent from here during this tour.",
     },
   );
   add(
@@ -207,8 +207,8 @@ export function checklist(input: TourInput): ChecklistItem[] {
         ? "First task: open an unclaimed enquiry and allocate it to someone on your team."
         : "First task: claim one enquiry from Today and log your first call on it.";
   return [
-    { id: "google", text: "Sign in with Google using the exact address your invitation was sent to. Another Google account is refused." },
-    { id: "invite", text: "Open your invitation link once and accept it. After that you only need Google sign-in." },
+    { id: "google", text: "Sign in with the email your invitation was sent to and the password you chose. Forgot it? Use “Forgot your password?” on the sign-in page." },
+    { id: "invite", text: "Your invitation link works once. Nobody at EduVert will ever ask for your password." },
     { id: "access", text: access },
     { id: "replay", text: "Replay the guided tour from Settings whenever you like." },
     { id: "first", text: firstTask },

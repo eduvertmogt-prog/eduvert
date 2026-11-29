@@ -3,14 +3,14 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Copy, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import { Button } from "@/components/admin/button";
 import { Field, InputField, SelectField, inputClass } from "@/components/admin/field";
 import { Sheet } from "@/components/admin/sheet";
 import { useToast } from "@/components/admin/toast";
 import { NeutralTag, OwnerAvatar, SectionLabel } from "@/components/admin/ui";
 import { PERMISSIONS, ROLES, ROLE_LABEL, reasonLabel, roleLock, type PermissionKey, type Role } from "@/lib/crm/access";
-import { inviteMember, revokeInvitation, setAssociateCapacity, setPermission, updateMember, type ActionResult, type InviteResult } from "@/lib/crm/actions";
+import { inviteMember, resendInvitation, revokeInvitation, revokeSessions, sendPasswordReset, setAssociateCapacity, setPermission, updateMember, type ActionResult, type InviteResult } from "@/lib/crm/actions";
 import type { TeamAdminData } from "@/lib/db/admin";
 import type { OwnershipRequest } from "@/lib/db/ownership";
 import { formatIst } from "@/lib/crm/time";
@@ -28,6 +28,9 @@ const KIND_LABEL: Record<string, string> = {
   invite_revoked: "Invitation withdrawn",
   invite_accepted: "Invitation accepted",
   user_teams: "Teams",
+  sessions_revoked: "Signed out everywhere",
+  password_reset_sent: "Password reset link sent",
+  invite_sent: "Invitation emailed",
 };
 
 function useSubmit() {
@@ -155,9 +158,6 @@ function InviteForm({ teams }: { teams: Team[] }) {
   const [state, action, pending] = useActionState(inviteMember, inviteInitial);
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
-  const [copiedLink, setCopiedLink] = useState("");
-  const link = state.ok && state.link ? `${typeof window === "undefined" ? "" : window.location.origin}${state.link}` : "";
-  const copied = link !== "" && copiedLink === link;
   useEffect(() => {
     if (state.ok) {
       formRef.current?.reset();
@@ -167,7 +167,7 @@ function InviteForm({ teams }: { teams: Team[] }) {
   return (
     <form ref={formRef} action={action} aria-describedby={state.error ? "invite-error" : undefined} className="grid gap-4 border-b border-line px-4 py-4 lg:px-0">
       <InputField name="name" label="Name" required autoComplete="off" spellCheck={false} />
-      <InputField name="email" type="email" label="Google account email" hint="They must sign in with exactly this Google account." required autoComplete="off" spellCheck={false} inputMode="email" autoCapitalize="none" />
+      <InputField name="email" type="email" label="Work email" hint="Any email provider works. They'll get a link to choose their own password." required autoComplete="off" spellCheck={false} inputMode="email" autoCapitalize="none" />
       <SelectField name="role" label="Role" defaultValue="sales_associate" options={ROLE_OPTIONS} />
       <TeamChoices teams={teams} />
       {state.error ? (
@@ -175,28 +175,14 @@ function InviteForm({ teams }: { teams: Team[] }) {
           {state.error}
         </p>
       ) : null}
-      {link ? (
-        <div role="status" className="grid gap-2 rounded-lg border border-line bg-sidebar p-3 text-[13px] leading-[18px] text-ink-2">
-          <p>
-            Send this link to {state.email} yourself (for example on WhatsApp). It works once, for that Google account only, for 7 days. It won’t be shown again.
-          </p>
-          <div className="flex items-center gap-2">
-            <input readOnly value={link} aria-label="Invitation link" className={`${inputClass} min-w-0 flex-1 font-mono text-[12px]`} onFocus={(event) => event.currentTarget.select()} />
-            <Button
-              variant="secondary"
-              onClick={() => {
-                void navigator.clipboard?.writeText(link).then(() => setCopiedLink(link), () => setCopiedLink(""));
-              }}
-            >
-              {copied ? <Check aria-hidden="true" className="h-4 w-4" /> : <Copy aria-hidden="true" className="h-4 w-4" />}
-              {copied ? "Copied" : "Copy"}
-            </Button>
-          </div>
-        </div>
+      {state.ok && state.notice ? (
+        <p role="status" className="rounded-lg border border-line bg-sidebar px-3 py-2 text-[13px] leading-[18px] text-ink-2">
+          {state.notice}
+        </p>
       ) : null}
       <div>
         <Button type="submit" variant="primary" pending={pending}>
-          Create invitation
+          Send invitation
         </Button>
       </div>
     </form>
@@ -218,9 +204,14 @@ function Invitations({ invitations, teamNames: names }: { invitations: TeamAdmin
               {invite.email} · {invite.state === "expired" ? "Expired" : `Expires ${formatIst(invite.expires_at, false)}`} · by {invite.created_by_name}
             </p>
           </div>
-          <Button variant="quiet" pending={busy === invite.id} onClick={() => void submit(invite.id, revokeInvitation, { invitationId: invite.id })}>
-            Withdraw
-          </Button>
+          <div className="flex shrink-0 gap-1">
+            <Button variant="quiet" pending={busy === `resend:${invite.id}`} onClick={() => void submit(`resend:${invite.id}`, resendInvitation, { invitationId: invite.id })}>
+              Resend
+            </Button>
+            <Button variant="quiet" pending={busy === invite.id} onClick={() => void submit(invite.id, revokeInvitation, { invitationId: invite.id })}>
+              Withdraw
+            </Button>
+          </div>
         </li>
       ))}
     </ul>
@@ -317,9 +308,17 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
               )}
               <div className="flex flex-wrap gap-2">
                 {person.is_active ? (
-                  <Button variant="destructive" onClick={() => setConfirm("deactivate")}>
-                    Deactivate
-                  </Button>
+                  <>
+                    <Button variant="secondary" pending={busy === "reset"} onClick={() => void submit("reset", sendPasswordReset, { userId: person.id })}>
+                      Email a password reset link
+                    </Button>
+                    <Button variant="secondary" pending={busy === "signout"} onClick={() => void submit("signout", revokeSessions, { userId: person.id })}>
+                      Sign out everywhere
+                    </Button>
+                    <Button variant="destructive" onClick={() => setConfirm("deactivate")}>
+                      Deactivate
+                    </Button>
+                  </>
                 ) : (
                   <Button variant="secondary" pending={busy === "active"} onClick={() => void submit("active", updateMember, { userId: person.id, field: "active", active: "true" })}>
                     Reactivate

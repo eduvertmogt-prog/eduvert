@@ -7,7 +7,7 @@ import { loadViewer, type Viewer } from "@/lib/crm/data";
 /**
  * The signed-in person. A CRM account exists only when a profile with the session's user id is active: Production's
  * existing Founder account, or a profile created by accepting a Founder's invitation. There is no first-sign-in bootstrap
- * and no matching by email, so an arbitrary Google sign-in never becomes a CRM account.
+ * and no matching by email: an account exists only after an invitation is accepted.
  *
  * Role and permissions are read from the database on every request (React's cache only shares the answer within one
  * request), so a role change, a revoked permission or a deactivation applies to the very next request.

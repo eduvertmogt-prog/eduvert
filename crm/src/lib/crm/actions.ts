@@ -3,9 +3,13 @@
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { crmAuth } from "@/lib/auth/server";
+import { ADMIN_RESET_MARKER, authEnv, crmAuth } from "@/lib/auth/server";
+import { hashPassword } from "better-auth/crypto";
+import { passwordProblem } from "@/lib/auth/password";
+import { invitationMail, sendMail } from "@/lib/email/mail";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 import { currentProfile } from "@/lib/crm/auth";
 import { qualityLabel, statusLabel } from "@/lib/crm/labels";
 import { canRecordCrmOutcome } from "@/lib/crm/permissions";
@@ -39,9 +43,14 @@ import {
   type AssignOutcome,
 } from "@/lib/db/ownership";
 import {
-  acceptInvitation as acceptInvitationRecord,
+  INVITATION_DAYS,
+  acceptInvitationWithPasswordRecord,
   createInvitation,
+  invitationForResend,
   invitationPreview,
+  passwordResetTarget,
+  recordInviteSent,
+  revokeSessionsRecord,
   revokeInvitation as revokeInvitationRecord,
   setCapacity,
   setMemberActive,
@@ -51,7 +60,6 @@ import {
   setRolePermission,
   setUserPermission,
 } from "@/lib/db/admin";
-import { sessionUser } from "@/lib/crm/auth";
 import { CHANNELS, programmeFor } from "@/lib/crm/programmes";
 import { manualEnquiryRecord, normaliseEmail, normalisePhone } from "@/lib/db/intake";
 import { setWorkspaceRecord } from "@/lib/db/onboarding";
@@ -710,9 +718,35 @@ function adminResult(outcome: string, notice: string): ActionResult {
   return { ok: false, error: ADMIN_ERROR[outcome] ?? GENERIC };
 }
 
-export type InviteResult = ActionResult & { link?: string; email?: string };
+export type InviteResult = ActionResult & { email?: string };
 
-/** Creates a one-time invitation. The link is returned once, to the Founder who created it; only its hash is stored. */
+const EMAIL_FAILED = "The invitation email couldn’t be sent, so nothing was created. Check that email sending is set up, then try again.";
+
+/** Emails a one-time invitation link. Only the link's hash is stored, and nobody but the invited person sees the link. */
+async function sendInvitation(actor: { id: string; name: string }, input: { email: string; name: string; role: Role; teams: string[] }): Promise<InviteResult> {
+  const env = authEnv();
+  if (!env) return { ok: false, error: GENERIC };
+  const result = await createInvitation({ actorId: actor.id, email: input.email, name: input.name, role: input.role, teams: input.teams });
+  if (result.outcome !== "invited" || !result.token || !result.invitationId) return { ok: false, error: ADMIN_ERROR[result.outcome] ?? GENERIC };
+  const sent = await sendMail(invitationMail({
+    to: input.email,
+    name: input.name,
+    invitedBy: actor.name,
+    role: input.role,
+    teams: input.teams.map((team) => WORKSPACE_NAME[team] ?? team),
+    link: `${env.baseUrl}/admin/invite/${result.token}`,
+    days: INVITATION_DAYS,
+  }));
+  if (!sent.ok) {
+    // An invitation nobody received is withdrawn at once, so it can't linger as "pending".
+    await revokeInvitationRecord(actor.id, result.invitationId).catch(() => undefined);
+    return { ok: false, error: EMAIL_FAILED };
+  }
+  await recordInviteSent(actor.id, result.invitationId).catch(() => undefined);
+  revalidateAfterReply("/admin/settings/team");
+  return { ok: true, error: "", email: input.email, notice: `Invitation emailed to ${input.email}. The link works once, for ${INVITATION_DAYS} days.` };
+}
+
 export async function inviteMember(_previous: InviteResult, formData: FormData): Promise<InviteResult> {
   const profile = await currentProfile();
   if (!profile) return { ok: false, error: "Sign in again." };
@@ -723,12 +757,66 @@ export async function inviteMember(_previous: InviteResult, formData: FormData):
   if (name.length < 2) return { ok: false, error: "Enter the person's name." };
   if (!isRole(role)) return { ok: false, error: "Choose a role." };
   try {
-    const result = await createInvitation({ actorId: profile.id, email, name, role, teams: teamIds(formData) });
-    if (result.outcome !== "invited" || !result.token) return { ok: false, error: ADMIN_ERROR[result.outcome] ?? GENERIC };
-    revalidateAfterReply("/admin/settings/team");
-    return { ok: true, error: "", link: `/admin/invite/${result.token}`, email };
+    return await sendInvitation(profile, { email, name, role: role as Role, teams: teamIds(formData) });
   } catch {
     return { ok: false, error: "That invitation could not be created." };
+  }
+}
+
+/** Sends a fresh link: the old one stops working, and a new one is emailed with the same role and teams. */
+export async function resendInvitation(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const id = uuid(formData, "invitationId");
+  if (!id) return { ok: false, error: "That invitation is no longer open." };
+  try {
+    const invitation = await invitationForResend(profile.id, id);
+    if (!invitation) return { ok: false, error: "That invitation is no longer open." };
+    const outcome = await revokeInvitationRecord(profile.id, id);
+    if (outcome !== "revoked") return { ok: false, error: outcome === "forbidden" ? ADMIN_ERROR.forbidden : "That invitation is no longer open." };
+    return await sendInvitation(profile, invitation);
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** Emails the person a reset link (they choose the new password; nobody else sees it). Active members only. */
+export async function sendPasswordReset(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const userId = uuid(formData, "userId");
+  const auth = crmAuth();
+  if (!userId || !auth) return { ok: false, error: GENERIC };
+  try {
+    const target = await passwordResetTarget(profile.id, userId);
+    if (target.outcome === "forbidden") return { ok: false, error: ADMIN_ERROR.forbidden };
+    if (!target.email) return { ok: false, error: "Only an active member can be sent a reset link. Restore their access first." };
+    await auth.api.requestPasswordReset({
+      body: { email: target.email, redirectTo: "/admin/reset-password" },
+      headers: new Headers({ "x-eduvert-admin-reset": ADMIN_RESET_MARKER }),
+    });
+    return { ok: true, error: "", notice: `Reset link emailed to ${target.email}. It works once, for 1 hour.` };
+  } catch (error) {
+    const code = (error as { body?: { code?: string } })?.body?.code;
+    if (code === "RESET_LIMIT") return { ok: false, error: "Three reset links were already sent to this person in the last hour. Try again later." };
+    if (code === "EMAIL_NOT_SENT") return { ok: false, error: "The reset email couldn’t be sent. Check that email sending is set up." };
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** Signs the person out on every device, without disabling the account. */
+export async function revokeSessions(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const userId = uuid(formData, "userId");
+  if (!userId) return { ok: false, error: GENERIC };
+  try {
+    const outcome = await revokeSessionsRecord(profile.id, userId);
+    if (outcome === "forbidden") return { ok: false, error: ADMIN_ERROR.forbidden };
+    if (outcome !== "saved") return { ok: false, error: ADMIN_ERROR.not_found };
+    return { ok: true, error: "", notice: userId === profile.id ? "Signed out everywhere." : "Signed out on every device. They can sign in again with their password." };
+  } catch {
+    return { ok: false, error: GENERIC };
   }
 }
 
@@ -811,65 +899,40 @@ export async function setAssociateCapacity(formData: FormData): Promise<ActionRe
   }
 }
 
-export type AcceptResult = { ok: boolean; error: string };
-
 const ACCEPT_ERROR: Record<string, string> = {
   invalid: "This invitation link isn't valid. Ask a Founder for a new one.",
   expired: "This invitation has expired. Ask a Founder for a new one.",
   revoked: "This invitation was withdrawn. Ask a Founder for a new one.",
-  used: "This invitation has already been used.",
-  email_mismatch: "You signed in with a different Google account from the one invited. Sign out and use the invited account.",
-  unverified: "Your Google account's email isn't verified, so it can't be linked.",
-  already_member: "This Google account already has a CRM account.",
-  email_in_use: "Someone in the CRM already uses that email. Ask a Founder.",
+  used: "This invitation has already been used. Sign in instead.",
+  email_in_use: "That email already has a CRM account. Sign in, or reset your password.",
 };
 
-const INVITE_COOKIE = "crm_invite";
-
 /**
- * Step 1 of joining: remembers the invitation (an HttpOnly cookie for 30 minutes, only sent to /admin/invite) so the token
- * never travels through the Google sign-in redirect. Nothing is created yet.
+ * The invitation's last step: the person's own password is hashed here (Better Auth's hasher), and the identity, password
+ * and CRM profile are created in one database transaction. Then the person is signed in.
  */
-export async function beginInvitation(token: string): Promise<AcceptResult> {
-  const preview = await invitationPreview(token).catch(() => ({ state: "invalid" as const, role: null, name: null }));
-  if (preview.state !== "open") return { ok: false, error: ACCEPT_ERROR[preview.state] ?? ACCEPT_ERROR.invalid };
-  const jar = await cookies();
-  jar.set(INVITE_COOKIE, token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/admin/invite", maxAge: 30 * 60 });
-  return { ok: true, error: "" };
-}
-
-/** Step 2: links the signed-in, verified Google identity to the remembered invitation. The emails must match. */
-export async function acceptInvitation(): Promise<AcceptResult> {
-  const user = await sessionUser();
-  if (!user) return { ok: false, error: "Sign in with Google first." };
-  const jar = await cookies();
-  const token = jar.get(INVITE_COOKIE)?.value ?? "";
-  if (!token) return { ok: false, error: "Open your invitation link again." };
-  try {
-    const result = await acceptInvitationRecord({ token, userId: user.id, email: user.email, verified: user.emailVerified });
-    if (result.outcome === "accepted") {
-      jar.delete({ name: INVITE_COOKIE, path: "/admin/invite" });
-      revalidateAfterReply("/admin", "layout");
-      return { ok: true, error: "" };
-    }
-    if (result.outcome !== "email_mismatch") jar.delete({ name: INVITE_COOKIE, path: "/admin/invite" });
-    return { ok: false, error: ACCEPT_ERROR[result.outcome] ?? ACCEPT_ERROR.invalid };
-  } catch {
-    return { ok: false, error: "The invitation could not be accepted. Try again." };
-  }
-}
-
-/** Signs out a Google account that does not match the invitation, keeping the remembered invitation for the right account. */
-export async function signOutForInvitation() {
+export async function acceptInvitationWithPassword(formData: FormData): Promise<{ ok: boolean; error: string; signedIn: boolean }> {
+  const token = text(formData, "token", 120);
+  const password = String(formData.get("password") ?? "");
+  const preview = await invitationPreview(token).catch(() => ({ state: "invalid" as const, email: null }));
+  if (preview.state !== "open" || !preview.email) return { ok: false, error: ACCEPT_ERROR[preview.state] ?? ACCEPT_ERROR.invalid, signedIn: false };
+  const problem = passwordProblem(password, preview.email);
+  if (problem) return { ok: false, error: problem, signedIn: false };
   const auth = crmAuth();
-  if (auth) {
+  if (!auth) return { ok: false, error: GENERIC, signedIn: false };
+  try {
+    const result = await acceptInvitationWithPasswordRecord({ token, userId: crypto.randomUUID(), passwordHash: await hashPassword(password) });
+    if (result.outcome !== "accepted" || !result.email) return { ok: false, error: ACCEPT_ERROR[result.outcome] ?? ACCEPT_ERROR.invalid, signedIn: false };
     try {
-      await auth.api.signOut({ headers: await headers() });
+      await auth.api.signInEmail({ body: { email: result.email, password, rememberMe: true }, headers: await headers() });
+      return { ok: true, error: "", signedIn: true };
     } catch {
-      // Continue: the page offers sign-in again either way.
+      // The account exists; signing in on the next screen works.
+      return { ok: true, error: "", signedIn: false };
     }
+  } catch {
+    return { ok: false, error: "Your account couldn’t be created. Try again.", signedIn: false };
   }
-  redirect("/admin/invite/accept");
 }
 
 /** EduVert: record what a counsellor found about a contact conflict. Nothing is merged. */

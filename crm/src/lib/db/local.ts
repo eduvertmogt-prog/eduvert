@@ -14,7 +14,7 @@ export function isLocalDatabaseUrl(url: string | null | undefined): boolean {
 }
 
 /**
- * Test identities (fictional staff, no Google) are allowed only when every one of these holds: an explicit opt-in flag,
+ * Test identities (fictional staff, no password) are allowed only when every one of these holds: an explicit opt-in flag,
  * not a production build, a local database, and a localhost app address. Any one missing turns the feature off.
  */
 export function localTestAuthEnabled(env: Record<string, string | undefined> = process.env): boolean {
