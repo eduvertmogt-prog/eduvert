@@ -11,7 +11,7 @@ import { ToastProvider } from "@/components/admin/toast";
  *
  * Phones and tablets: content, then a four-tab bar. From 1024px: a 224px ink rail with the wordmark.
  */
-export function AdminShell({ profile, children, base, todayBadge, workspace, workspaceBar }: { profile: ReactNode; children: ReactNode; base?: string; /** Server-rendered count of enquiries not yet handled, shown on Today. */ todayBadge?: ReactNode; /** The workspace selector, in the rail (desktop) and in a top bar (phone and tablet). */ workspace?: ReactNode; workspaceBar?: ReactNode }) {
+export function AdminShell({ profile, children, base, todayBadge, workspace, workspaceBar, notices }: { profile: ReactNode; children: ReactNode; base?: string; /** Server-rendered count of enquiries not yet handled, shown on Today. */ todayBadge?: ReactNode; /** The workspace selector, in the rail (desktop) and in a top bar (phone and tablet). */ workspace?: ReactNode; workspaceBar?: ReactNode; /** Warnings for the current workspace (stuck website delivery, enquiries needing correction). */ notices?: ReactNode }) {
   return (
     <ToastProvider>
       <SkipLink />
@@ -30,6 +30,7 @@ export function AdminShell({ profile, children, base, todayBadge, workspace, wor
         </aside>
         <div className="min-w-0 overflow-x-clip pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-10">
           {workspaceBar ? <div className="sticky top-0 z-30 border-b border-line bg-card lg:hidden">{workspaceBar}</div> : null}
+          {notices}
           {children}
         </div>
         <Suspense fallback={<NavFallback variant="bottom" />}>

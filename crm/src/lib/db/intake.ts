@@ -14,7 +14,8 @@ export type SubmissionInput = {
   formVersion?: string;
   intent: string;
   submittedAt?: string;
-  contact: { name: string; phone: string; email?: string | null };
+  /** A phone, a valid email, or both. */
+  contact: { name: string; phone?: string | null; email?: string | null };
   student?: { name: string; relationship: "parent" | "guardian" | "sibling" | "other" } | null;
   program?: { kind: "course" | "destination"; slug: string; label?: string } | null;
   intake?: string | null;
@@ -38,8 +39,11 @@ export function normaliseEmail(raw: string | null | undefined): string | null {
 }
 
 export async function ingestSubmission(input: SubmissionInput): Promise<IngestResult> {
-  const phone = normalisePhone(input.contact.phone);
-  if (!phone) throw new Error("CRM_INTAKE: contact phone");
+  const phoneRaw = (input.contact.phone ?? "").trim();
+  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
+  if (phoneRaw && !phone) throw new Error("CRM_INTAKE: contact phone");
+  const email = normaliseEmail(input.contact.email);
+  if (!phone && !email) throw new Error("CRM_INTAKE: contact phone or email");
   const payload = {
     site: input.site,
     submission_id: input.submissionId,
@@ -47,7 +51,7 @@ export async function ingestSubmission(input: SubmissionInput): Promise<IngestRe
     form_version: input.formVersion ?? null,
     intent: input.intent,
     submitted_at: input.submittedAt ?? new Date().toISOString(),
-    contact: { name: input.contact.name, phone, email: normaliseEmail(input.contact.email) },
+    contact: { name: input.contact.name, phone, email },
     student: input.student ?? null,
     program: input.program ? { kind: input.program.kind, slug: input.program.slug, label: input.program.label ?? null } : null,
     intake: input.intake ?? null,

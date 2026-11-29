@@ -9,7 +9,10 @@ import { validateSubmission } from "@/lib/intake/validate";
  * Status codes are the contract with the website outboxes:
  *   201  saved (new case, existing case or flagged for review)      → the site marks it sent
  *   200  this submission ID was already saved                       → the site marks it sent
- *   400 / 413 / 422  the request itself is wrong                    → the site stops retrying and shows it to an admin
+ *   202  held for correction: the details could not be filed        → the site marks it sent; the team's manager
+ *        (an invalid phone, an unknown programme); kept as received     corrects it in the CRM (intake_held)
+ *   400 / 413  the request itself cannot be processed (no submission ID, wrong site, not JSON, too large)
+ *                                                                   → the site stops retrying and reports it
  *   401  unknown site, bad signature or stale timestamp             → the site keeps retrying (a key can be fixed)
  *   503  the CRM could not save it just now                         → the site retries later
  */
@@ -45,7 +48,12 @@ export async function receiveSubmission(request: Request, env: Record<string, st
     return reply({ status: 400, outcome: "invalid_json" });
   }
   const checked = validateSubmission(raw, site as IntakeSite);
-  if (!checked.ok) return reply({ status: 422, outcome: "invalid", field: checked.field });
+  if (!checked.ok) {
+    if (!checked.hold) return reply({ status: 400, outcome: "invalid", field: checked.field });
+    submissionId = String((raw as { submissionId?: unknown }).submissionId ?? "").toLowerCase();
+    if ((request.headers.get("idempotency-key") ?? "").toLowerCase() !== submissionId) return reply({ status: 400, outcome: "idempotency_key_mismatch" });
+    return hold(site, submissionId, raw, checked.field, reply);
+  }
   submissionId = checked.value.submissionId;
   if ((request.headers.get("idempotency-key") ?? "").toLowerCase() !== submissionId) return reply({ status: 400, outcome: "idempotency_key_mismatch" });
 
@@ -56,11 +64,35 @@ export async function receiveSubmission(request: Request, env: Record<string, st
   } catch (error) {
     const message = error instanceof Error ? error.message : "";
     const field = /CRM_INTAKE: ([a-z_ .-]+)/i.exec(message)?.[1];
-    if (field) return reply({ status: 422, outcome: "invalid", field });
+    if (field) return hold(site, checked.value.submissionId, raw, field, reply);
     console.error("intake: could not save", submissionId, message.slice(0, 200));
     return reply({ status: 503, outcome: "unavailable" });
   }
 }
+
+/** Keeps a submission whose details need correcting (see intake_held). The same submission again changes nothing. */
+async function hold(site: string, submissionId: string, raw: unknown, field: string, reply: (r: Reply) => Promise<Response>) {
+  try {
+    await query(`select * from crm_hold_submission($1, $2::uuid, $3::jsonb, $4::jsonb)`, [site, submissionId, JSON.stringify(raw), JSON.stringify([{ field, message: PROBLEM[field] ?? `Check ${field}.` }])]);
+    return reply({ status: 202, outcome: "held", field });
+  } catch {
+    return reply({ status: 503, outcome: "unavailable" });
+  }
+}
+
+/** What a manager is told about each problem. */
+const PROBLEM: Record<string, string> = {
+  "contact.phone": "The phone number is not valid (and there is no valid email).",
+  "contact.email": "The email address is not valid.",
+  "contact.name": "The name is missing or too long.",
+  "contact phone": "The phone number is not valid.",
+  "contact phone or email": "There is no valid phone or email.",
+  program: "The course or destination is not one the CRM knows.",
+  "program kind and slug go together": "The course or destination is incomplete.",
+  intake: "The intake is too long.",
+  submittedAt: "The submission time is impossible.",
+  student: "The student's details are incomplete.",
+};
 
 /** Best effort: a failure to log never changes the answer. No personal data is written. */
 async function logIntake(site: string, submissionId: string | null, r: Reply, submissionRow: string | null) {

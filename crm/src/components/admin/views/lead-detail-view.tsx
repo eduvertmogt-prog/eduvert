@@ -107,6 +107,7 @@ export function LeadDetailView({
     formStatus: lead.form_status,
     whatsapp: lead.whatsapp_number ?? "",
     phoneDisplay: formatPhone(lead.whatsapp_number ?? ""),
+    email: info.contacts.find((item) => item.primary)?.email ?? info.contacts[0]?.email ?? null,
     qualifiedNow: lead.qualified_at !== null,
     qualificationLabel: lead.qualified_at
       ? formatIst(lead.qualified_at)
@@ -257,7 +258,7 @@ export function LeadDetailView({
         <Fact icon={GraduationCap} label={lead.program_kind === "destination" ? "Destination" : "Programme"} value={lead.program_label ?? "Not given (general enquiry)"} />
         <Fact icon={CalendarDays} label="Intake" value={lead.intake ?? "Not given"} />
         <Fact icon={Megaphone} label="Campaign" value={lead.utm_campaign || lead.utm_source || lead.source} />
-        <Fact icon={Phone} label="Phone" value={formatPhone(lead.whatsapp_number ?? "")} nowrap />
+        <Fact icon={Phone} label="Phone" value={lead.whatsapp_number ? formatPhone(lead.whatsapp_number) : "Not given (email only)"} nowrap />
       </dl>
       <CaseContacts contacts={info.contacts} studentName={info.studentName ?? lead.full_name} />
       <OtherCases cases={info.otherCases} />

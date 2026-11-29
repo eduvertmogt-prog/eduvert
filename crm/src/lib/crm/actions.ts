@@ -56,6 +56,7 @@ import { sessionUser } from "@/lib/crm/auth";
 import { CHANNELS, programmeFor } from "@/lib/crm/programmes";
 import { manualEnquiryRecord, normaliseEmail, normalisePhone } from "@/lib/db/intake";
 import { setWorkspaceRecord } from "@/lib/db/onboarding";
+import { discardHeldRecord, fileHeldRecord } from "@/lib/db/held";
 import { saveTourRecord } from "@/lib/db/onboarding";
 import { TOUR_VERSION } from "@/lib/crm/tour";
 
@@ -939,11 +940,14 @@ export async function createManualEnquiry(formData: FormData): Promise<ManualEnq
   if (!CHANNELS.some((item) => item.value === channel)) return { ok: false, error: "Choose how they got in touch." };
   const name = text(formData, "contactName", 120).replace(/\s+/g, " ");
   if (name.length < 2) return { ok: false, error: "Enter the name of the person who got in touch." };
-  const phone = normalisePhone(text(formData, "contactPhone", 40));
-  if (!phone) return { ok: false, error: "Enter their full mobile number. Numbers outside India start with +." };
+  // A mobile, a valid email, or both.
+  const phoneRaw = text(formData, "contactPhone", 40);
+  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
+  if (phoneRaw && !phone) return { ok: false, error: "Enter a 10-digit Indian mobile number, or an international number starting with + and the country code." };
   const emailRaw = text(formData, "contactEmail", 200);
   const email = emailRaw ? normaliseEmail(emailRaw) : null;
   if (emailRaw && !email) return { ok: false, error: "That email address doesn’t look right." };
+  if (!phone && !email) return { ok: false, error: "Enter a mobile number or an email address." };
   const forOthers = text(formData, "forWhom", 10) === "other";
   const relationship = text(formData, "relationship", 20);
   if (forOthers && !["parent", "guardian", "sibling", "other"].includes(relationship)) return { ok: false, error: "Choose how they are related to the student." };
@@ -1018,6 +1022,77 @@ export async function switchWorkspace(team: string): Promise<{ ok: boolean; erro
     if (outcome !== "saved") return { ok: false, error: "You don’t have access to that workspace." };
     revalidateAfterReply("/admin", "layout");
     return { ok: true, error: "" };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/* Website enquiries held for correction ------------------------------------------------------------------ */
+
+/**
+ * Files a held website enquiry with corrected details, under its original submission ID (the original is kept). Only the
+ * workspace team's manager or a Founder may (checked in the database). Matching is the websites' own.
+ */
+export async function fileHeldEnquiry(formData: FormData): Promise<ManualEnquiryResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const heldId = uuid(formData, "heldId");
+  if (!heldId) return { ok: false, error: GENERIC };
+  const name = text(formData, "name", 120).replace(/\s+/g, " ");
+  if (name.length < 2) return { ok: false, error: "Enter the name." };
+  const phoneRaw = text(formData, "phone", 40);
+  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
+  if (phoneRaw && !phone) return { ok: false, error: "Enter a 10-digit Indian mobile number, or an international number starting with + and the country code." };
+  const emailRaw = text(formData, "email", 200);
+  const email = emailRaw ? normaliseEmail(emailRaw) : null;
+  if (emailRaw && !email) return { ok: false, error: "That email address doesn’t look right." };
+  if (!phone && !email) return { ok: false, error: "Enter a mobile number or an email address." };
+  const team = text(formData, "team", 10);
+  const program = text(formData, "program", 80);
+  const programme = program ? programmeFor(team, program) : null;
+  if (program && !programme) return { ok: false, error: "Choose a course or destination from the list." };
+  let original: Record<string, unknown> = {};
+  try {
+    original = JSON.parse(String(formData.get("original") ?? "{}")) as Record<string, unknown>;
+  } catch {
+    original = {};
+  }
+  const attribution = original.attribution && typeof original.attribution === "object" ? original.attribution : {};
+  const student = original.student && typeof original.student === "object" ? original.student : null;
+  try {
+    const result = await fileHeldRecord(profile.id, heldId, {
+      form_id: String(original.formId ?? "website-form").slice(0, 60),
+      form_version: typeof original.formVersion === "string" ? original.formVersion.slice(0, 40) : null,
+      intent: typeof original.intent === "string" && /^[a-z][a-z_]{1,39}$/.test(original.intent) ? original.intent : "enquiry",
+      submitted_at: typeof original.submittedAt === "string" && !Number.isNaN(Date.parse(original.submittedAt)) ? original.submittedAt : new Date().toISOString(),
+      contact: { name, phone, email },
+      student,
+      program: programme ? { kind: programme.kind, slug: programme.slug, label: programme.label } : null,
+      intake: text(formData, "intake", 40) || null,
+      message: typeof original.message === "string" ? original.message.slice(0, 2000) : null,
+      preferred_time: typeof original.preferredTime === "string" ? original.preferredTime.slice(0, 40) : null,
+      attribution,
+    });
+    if (result.outcome === "not_found") return { ok: false, error: "You can’t correct this enquiry." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", created: result.leadId ? [{ leadId: result.leadId, reference: result.reference ?? "", outcome: result.outcome, student: name, claimed: false }] : [] };
+  } catch (error) {
+    const field = /CRM_INTAKE: ([a-z_ .-]+)/i.exec(error instanceof Error ? error.message : "")?.[1];
+    return { ok: false, error: field ? `Check the ${field.replace(/_/g, " ")}.` : GENERIC };
+  }
+}
+
+export async function discardHeldEnquiry(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const heldId = uuid(formData, "heldId");
+  if (!heldId) return { ok: false, error: GENERIC };
+  try {
+    const outcome = await discardHeldRecord(profile.id, heldId, text(formData, "reason", 500));
+    if (outcome === "reason") return { ok: false, error: "Say why it is being discarded (for example: spam, test, duplicate)." };
+    if (outcome === "not_found") return { ok: false, error: "You can’t change this enquiry." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: outcome === "already" ? "Already handled." : "Discarded. The original is kept." };
   } catch {
     return { ok: false, error: GENERIC };
   }

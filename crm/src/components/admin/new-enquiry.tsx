@@ -128,8 +128,8 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
           <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Who got in touch</legend>
           <InputField name="contactName" label="Name" required autoComplete="off" />
           <div className="grid gap-3 sm:grid-cols-2">
-            <InputField name="contactPhone" label="Mobile" required inputMode="tel" autoComplete="off" hint="Outside India, start with +" />
-            <InputField name="contactEmail" label="Email" type="email" autoComplete="off" hint="Optional" />
+            <InputField name="contactPhone" label="Mobile" inputMode="tel" autoComplete="off" hint="Outside India, start with +. Mobile or email is required." />
+            <InputField name="contactEmail" label="Email" type="email" autoComplete="off" />
           </div>
         </fieldset>
 

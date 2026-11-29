@@ -9,12 +9,22 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ATTRIBUTION_KEYS = ["page_url", "referrer", "cta", "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "utm_id", "gclid", "gbraid", "wbraid", "fbclid", "fbp", "fbc"] as const;
 const RELATIONSHIPS = ["parent", "guardian", "sibling", "other"] as const;
 
-type Result = { ok: true; value: SubmissionInput } | { ok: false; field: string };
+/**
+ * `hold`: the request is a genuine submission (right site, a submission ID) whose details need correcting; the CRM keeps it
+ * in the correction queue. Without `hold`, the request itself cannot be processed and is refused.
+ */
+type Result = { ok: true; value: SubmissionInput } | { ok: false; field: string; hold: boolean };
+const HARD = new Set(["body", "site", "submissionId"]);
 
 const str = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
 
 export function validateSubmission(raw: unknown, site: "dm" | "sa", now = Date.now()): Result {
+  const result = check(raw, site, now);
+  return result.ok ? result : { ok: false, field: result.field, hold: !HARD.has(result.field) };
+}
+
+function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value: SubmissionInput } | { ok: false; field: string } {
   const body = record(raw);
   if (!body) return { ok: false, field: "body" };
   if (body.site !== site) return { ok: false, field: "site" };
@@ -35,11 +45,14 @@ export function validateSubmission(raw: unknown, site: "dm" | "sa", now = Date.n
   if (!contact) return { ok: false, field: "contact" };
   const name = str(contact.name).replace(/\s+/g, " ");
   if (name.length < 1 || name.length > 120) return { ok: false, field: "contact.name" };
-  const phone = normalisePhone(str(contact.phone));
-  if (!phone) return { ok: false, field: "contact.phone" };
+  // A phone, a valid email, or both. A phone that was typed must be valid, so a wrong number is never silently dropped.
+  const phoneRaw = str(contact.phone);
+  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
+  if (phoneRaw && !phone) return { ok: false, field: "contact.phone" };
   const emailRaw = str(contact.email);
   const email = emailRaw ? normaliseEmail(emailRaw) : null;
   if (emailRaw && !email) return { ok: false, field: "contact.email" };
+  if (!phone && !email) return { ok: false, field: "contact.phone" };
 
   let student: SubmissionInput["student"] = null;
   if (body.student != null) {

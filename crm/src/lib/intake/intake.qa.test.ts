@@ -73,10 +73,14 @@ describe("signatures (no database)", () => {
   test("validation keeps only known fields and refuses the impossible", () => {
     const ok = validateSubmission({ ...body("sa"), contact: { name: "A", phone: "98765 43210" }, extra: "dropped" }, "sa");
     assert.ok(ok.ok && ok.value.contact.phone === "+919876543210" && !("extra" in ok.value));
-    assert.deepEqual(validateSubmission(body("dm"), "sa"), { ok: false, field: "site" });
-    assert.deepEqual(validateSubmission({ ...body("sa"), contact: { name: "A", phone: "12" } }, "sa"), { ok: false, field: "contact.phone" });
-    assert.deepEqual(validateSubmission({ ...body("sa"), submittedAt: new Date(Date.now() + 3600_000).toISOString() }, "sa"), { ok: false, field: "submittedAt" });
-    assert.deepEqual(validateSubmission({ ...body("sa"), attribution: { utm_source: "x".repeat(501) } }, "sa"), { ok: false, field: "attribution.utm_source" });
+    // Not processable at all: refused. Bad details: held for correction.
+    assert.deepEqual(validateSubmission(body("dm"), "sa"), { ok: false, field: "site", hold: false });
+    assert.deepEqual(validateSubmission({ ...body("sa"), contact: { name: "A", phone: "12" } }, "sa"), { ok: false, field: "contact.phone", hold: true });
+    assert.deepEqual(validateSubmission({ ...body("sa"), submittedAt: new Date(Date.now() + 3600_000).toISOString() }, "sa"), { ok: false, field: "submittedAt", hold: true });
+    assert.deepEqual(validateSubmission({ ...body("sa"), attribution: { utm_source: "x".repeat(501) } }, "sa"), { ok: false, field: "attribution.utm_source", hold: true });
+    const emailOnly = validateSubmission({ ...body("sa"), contact: { name: "A", email: "a@example.test" } }, "sa");
+    assert.ok(emailOnly.ok && emailOnly.value.contact.phone === null, "a valid email alone is enough");
+    assert.deepEqual(validateSubmission({ ...body("sa"), contact: { name: "A" } }, "sa"), { ok: false, field: "contact.phone", hold: true });
   });
 });
 
@@ -137,7 +141,7 @@ describe("intake API against the database", { skip: !enabled }, () => {
     assert.equal((await post(signed(payload, { timestamp: Date.now() - 10 * 60 * 1000 }))).status, 401, "stale");
     assert.equal((await post(signed(payload, { idempotencyKey: randomUUID() }))).status, 400, "key must be the submission id");
     assert.equal((await post(signed(payload, { raw: "{not json" }))).status, 400, "json");
-    assert.equal((await post(signed({ ...payload, contact: { name: "X", phone: "12" } }))).status, 422, "invalid phone: never retried");
+
     assert.equal((await post(signed(payload, { raw: JSON.stringify({ ...payload, message: "x".repeat(40 * 1024) }) }))).status, 413, "too large");
     const tampered = signed(payload);
     const forged = new Request(tampered.url, { method: "POST", headers: tampered.headers, body: JSON.stringify({ ...payload, contact: { ...payload.contact, name: "Someone else" } }) });
@@ -145,6 +149,41 @@ describe("intake API against the database", { skip: !enabled }, () => {
     const [{ count }] = await c.query<{ count: number }>(`select count(*)::int as count from submissions where source_submission_id = $1::uuid`, [payload.submissionId]);
     assert.equal(count, 0);
     assert.ok((await post(signed(payload))).status === 201, "the genuine request still goes through afterwards");
+  });
+
+  test("a submission with bad details is held for correction, not lost; the manager files it under the same submission ID", async () => {
+    const payload = body("sa", { contact: { name: `${RUN} Bad Phone`, phone: "12345", email: "" }, message: "Please call me" });
+    const first = await json(await post(signed(payload)));
+    assert.deepEqual([first.status, first.outcome, first.field], [202, "held", "contact.phone"]);
+    const again = await json(await post(signed(payload)));
+    assert.equal(again.status, 202, "a retry of the same submission is still just held, once");
+    const held = await c.query<{ id: string; status: string; raw: { message: string }; events: number }>(
+      `select h.id::text, h.status, h.raw, (select count(*)::int from intake_held_events e where e.held_id = h.id) as events from intake_held h where submission_id = $1::uuid`, [payload.submissionId]);
+    assert.equal(held.length, 1);
+    assert.deepEqual([held[0].status, held[0].raw.message, held[0].events], ["open", "Please call me", 1]);
+
+    const founder = (await c.query<{ id: string }>(`insert into profiles (id, name, email, crm_role) values (gen_random_uuid(), $1, $2, 'founder') returning id::text`, [`${RUN} Founder`, `f-${RUN.toLowerCase()}@intake-qa.example.com`]))[0].id;
+    const dmCounsellor = (await c.query<{ id: string }>(`insert into profiles (id, name, email, crm_role) values (gen_random_uuid(), $1, $2, 'sales_associate') returning id::text`, [`${RUN} DMC`, `d-${RUN.toLowerCase()}@intake-qa.example.com`]))[0].id;
+    await c.query(`insert into profile_teams (profile_id, team_id) values ($1::uuid, 'dm')`, [dmCounsellor]);
+    const file = (actor: string) => c.query<{ o_outcome: string; o_lead: string | null }>(`select o_outcome, o_lead::text from crm_file_held($1::uuid, $2::uuid, $3::jsonb)`,
+      [actor, held[0].id, JSON.stringify({ form_id: "booking-dialog", intent: "counselling", contact: { name: `${RUN} Bad Phone`, phone: "+919812345678" } })]);
+    assert.equal((await file(dmCounsellor))[0].o_outcome, "not_found", "another team's counsellor cannot see or file it");
+    const filed = (await file(founder))[0];
+    assert.equal(filed.o_outcome, "new_case");
+    const sub = await c.query<{ team_id: string; contact_phone: string }>(`select team_id, contact_phone from submissions where source_submission_id = $1::uuid`, [payload.submissionId]);
+    assert.deepEqual(sub, [{ team_id: "sa", contact_phone: "+919812345678" }], "filed under the original submission ID, with the corrected phone");
+    const after = await c.query<{ status: string; raw: { contact: { phone: string } }; events: number }>(
+      `select h.status, h.raw, (select count(*)::int from intake_held_events e where e.held_id = h.id) as events from intake_held h where h.id = $1::uuid`, [held[0].id]);
+    assert.deepEqual([after[0].status, after[0].raw.contact.phone, after[0].events], ["filed", "12345", 2], "the original stays as received; history kept");
+    assert.equal((await file(founder))[0].o_outcome, "already");
+  });
+
+  test("an enquiry with only a valid email becomes a case", async () => {
+    const payload = body("dm", { contact: { name: `${RUN} Email Only`, email: `only.${RUN.toLowerCase()}@example.test` } });
+    const reply = await json(await post(signed(payload)));
+    assert.deepEqual([reply.status, reply.outcome], [201, "new_case"]);
+    const [row] = await c.query<{ whatsapp_number: string | null; email: string }>(`select l.whatsapp_number, c.email from submissions s join leads l on l.id = s.lead_id join contacts c on c.id = l.contact_id where s.source_submission_id = $1::uuid`, [payload.submissionId]);
+    assert.deepEqual(row, { whatsapp_number: null, email: `only.${RUN.toLowerCase()}@example.test` });
   });
 
   test("the intake log holds outcomes only, never personal details", async () => {

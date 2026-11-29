@@ -10,7 +10,9 @@ import { GuidedTour } from "@/components/admin/guided-tour";
 import { TOUR_VERSION, tourSteps } from "@/lib/crm/tour";
 import { associateCapacity, tourRecord } from "@/lib/db/onboarding";
 import { unhandledCounts, CURRENT_WORKSPACE } from "@/lib/crm/data";
-import { WorkspaceSwitcher } from "@/components/admin/workspace-switcher";
+import { WORKSPACE_NAME, WorkspaceSwitcher } from "@/components/admin/workspace-switcher";
+import { workspaceNotices } from "@/lib/db/held";
+import { formatIst } from "@/lib/crm/time";
 
 export default function CrmLayout({ children }: { children: ReactNode }) {
   return (
@@ -25,6 +27,11 @@ export default function CrmLayout({ children }: { children: ReactNode }) {
           <WorkspaceSlot variant="bar" />
         </Suspense>
       }
+      notices={
+        <Suspense fallback={null}>
+          <WorkspaceNotices />
+        </Suspense>
+      }
       todayBadge={
         <Suspense fallback={null}>
           <UnhandledBadge />
@@ -36,6 +43,48 @@ export default function CrmLayout({ children }: { children: ReactNode }) {
         <Tour />
       </Suspense>
     </AdminShell>
+  );
+}
+
+/**
+ * Warnings for the current workspace: website enquiries waiting to be delivered for too long (they are safe on the
+ * website), a website that has stopped reporting its queue, and (for the team's manager) enquiries needing correction.
+ */
+async function WorkspaceNotices() {
+  await connection();
+  const profile = await requireProfile();
+  const notices = await workspaceNotices(profile.id).catch(() => null);
+  if (!notices?.workspace) return null;
+  const site = WORKSPACE_NAME[notices.workspace] ?? notices.workspace;
+  const now = new Date().getTime();
+  const lines: { tone: "warn" | "danger"; text: string; href?: string; cta?: string }[] = [];
+  const queue = notices.queue;
+  if (queue) {
+    const stale = queue.reportedAt ? now - new Date(queue.reportedAt).getTime() > 20 * 60 * 1000 : true;
+    const oldest = queue.oldestPendingAt ? new Date(queue.oldestPendingAt).getTime() : null;
+    if (queue.pending > 0 && oldest !== null && now - oldest > 15 * 60 * 1000) {
+      lines.push({ tone: "danger", text: `${queue.pending} ${site} website ${queue.pending === 1 ? "enquiry has" : "enquiries have"} not reached the CRM since ${formatIst(queue.oldestPendingAt)}. ${queue.pending === 1 ? "It is" : "They are"} saved on the website and will arrive when delivery works again.${queue.lastError ? ` Last error: ${queue.lastError}.` : ""}` });
+    }
+    if (stale) lines.push({ tone: "warn", text: `The ${site} website has not reported its enquiry queue since ${queue.reportedAt ? formatIst(queue.reportedAt) : "it was set up"}. Check the scheduled delivery.` });
+    if (queue.rejected > 0) lines.push({ tone: "warn", text: `${queue.rejected} ${site} website ${queue.rejected === 1 ? "submission" : "submissions"} could not be sent at all (not valid as sent). Ask whoever looks after the website.` });
+  }
+  if (notices.canReview && notices.held > 0) {
+    lines.push({ tone: "warn", text: `${notices.held} ${site} website ${notices.held === 1 ? "enquiry needs" : "enquiries need"} correcting before ${notices.held === 1 ? "it can" : "they can"} be filed.`, href: "/admin/review", cta: "Review" });
+  }
+  if (!lines.length) return null;
+  return (
+    <div className="grid gap-px border-b border-line" role="status" data-testid="workspace-notices">
+      {lines.map((line, index) => (
+        <p key={index} className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 text-[13px] leading-[18px] lg:px-6 ${line.tone === "danger" ? "bg-danger-soft text-danger" : "bg-warn-soft text-warn"}`}>
+          <span>{line.text}</span>
+          {line.href ? (
+            <a href={line.href} className="font-semibold underline underline-offset-2">
+              {line.cta}
+            </a>
+          ) : null}
+        </p>
+      ))}
+    </div>
   );
 }
 

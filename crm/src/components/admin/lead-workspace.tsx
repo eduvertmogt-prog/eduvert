@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { Banknote, BadgeCheck, ChevronRight, CircleDashed, Flame, IndianRupee, Phone, Plus, Snowflake, Sun, UserRound, UserRoundCheck } from "lucide-react";
+import { Banknote, BadgeCheck, ChevronRight, CircleDashed, Flame, IndianRupee, Phone, Plus, Snowflake, Sun, UserRound, UserRoundCheck, Mail } from "lucide-react";
 import { WhatsAppIcon } from "@/components/admin/whatsapp-icon";
 import { Button, buttonClass } from "@/components/admin/button";
 import { LeadBarFlag } from "@/components/admin/lead-bar-flag";
@@ -78,6 +78,8 @@ export type WorkspaceLead = {
   /** Present: this page is only drawn with full access. */
   whatsapp: string;
   phoneDisplay: string;
+  /** The enquirer's email: the contact action when there is no phone (email-only enquiries). */
+  email?: string | null;
   qualifiedNow: boolean;
   qualificationLabel: string;
   qualificationNote: string | null;
@@ -422,7 +424,14 @@ export function LeadWorkspace({
   // Below 400px the bar buttons keep their labels but use 12px side padding, so Call, WhatsApp and Log call (or the
   // icon pair, Log call and Next) fit side by side down to 360px. Wider screens keep the standard 20px.
   const tight = "max-[399px]:px-3";
-  const contact = (compact: boolean) => (
+  const contact = (compact: boolean) => !lead.whatsapp ? (
+    lead.email ? (
+      <a href={`mailto:${lead.email}`} className={buttonClass({ variant: "secondary", size: "l", className: compact ? "px-0" : tight })} aria-label={`Email ${lead.email}`}>
+        <Mail aria-hidden="true" className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+        {compact ? <span className="sr-only">Email</span> : "Email"}
+      </a>
+    ) : null
+  ) : (
     <>
       <ChannelLink href={phoneHref(lead.whatsapp)} leadId={lead.id} channel="phone" label={`Call ${lead.phoneDisplay}`} className={buttonClass({ variant: "secondary", size: "l", className: compact ? "px-0" : tight })}>
         <Phone aria-hidden="true" className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
