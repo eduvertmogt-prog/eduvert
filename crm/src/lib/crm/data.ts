@@ -836,6 +836,28 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
   }
 }
 
+/**
+ * Enquiries nobody has handled yet, for the Today badge: complete, still New and never called (the same rule as Today's
+ * "Not yet called"), among the cases this person may see at all (their own, unclaimed ones in their teams, and team cases
+ * when they see the team). `overdue` counts those waiting more than 24 hours.
+ */
+export async function unhandledCounts(viewerId: string): Promise<{ total: number; overdue: number }> {
+  if (!/^[0-9a-f-]{36}$/i.test(viewerId)) return { total: 0, overdue: 0 };
+  try {
+    const [row] = await query<{ total: number; overdue: number }>(
+      `with ${viewerCte("$1")}, ${VIS_CTE}
+       select count(*)::int as total,
+              count(*) filter (where coalesce(l.completed_at, l.created_at) < now() - interval '24 hours')::int as overdue
+       from leads l join vis on vis.lead_id = l.id
+       where vis.access <> 'none' and l.status = 'new' and l.form_status = 'complete' and ${NEVER_CALLED("l")}`,
+      [viewerId],
+    );
+    return { total: row?.total ?? 0, overdue: row?.overdue ?? 0 };
+  } catch {
+    return { total: 0, overdue: 0 };
+  }
+}
+
 /* Home ------------------------------------------------------------------------------------------------ */
 
 export type AttentionReason = "overdue" | "no_answer" | "uncontacted" | "due_today" | "no_next_step" | "incomplete";

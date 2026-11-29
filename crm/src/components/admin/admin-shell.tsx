@@ -11,7 +11,7 @@ import { ToastProvider } from "@/components/admin/toast";
  *
  * Phones and tablets: content, then a four-tab bar. From 1024px: a 224px ink rail with the wordmark.
  */
-export function AdminShell({ profile, children, base }: { profile: ReactNode; children: ReactNode; base?: string }) {
+export function AdminShell({ profile, children, base, todayBadge }: { profile: ReactNode; children: ReactNode; base?: string; /** Server-rendered count of enquiries not yet handled, shown on Today. */ todayBadge?: ReactNode }) {
   return (
     <ToastProvider>
       <SkipLink />
@@ -22,14 +22,14 @@ export function AdminShell({ profile, children, base }: { profile: ReactNode; ch
           </div>
           <nav className="grid gap-0.5 p-2" aria-label="CRM">
             <Suspense fallback={<NavFallback variant="side" />}>
-              <SideNav base={base} />
+              <SideNav base={base} todayBadge={todayBadge} />
             </Suspense>
           </nav>
           <div className="mt-auto h-16 shrink-0 border-t border-line">{profile}</div>
         </aside>
         <div className="min-w-0 overflow-x-clip pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-10">{children}</div>
         <Suspense fallback={<NavFallback variant="bottom" />}>
-          <BottomNav base={base} />
+          <BottomNav base={base} todayBadge={todayBadge} />
         </Suspense>
         <Suspense fallback={null}>
           <RefreshOnReturn />

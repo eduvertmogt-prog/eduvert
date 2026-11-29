@@ -33,12 +33,14 @@ export function needsFirstCall(lead: Pick<LeadListRow, "status" | "last_contacte
  * Ages are short ("3h", "2d") and never carry "ago" or a date.
  */
 export function contactPhrase(lead: LeadListRow, now: Date): { text: string; tone: Tone } {
-  if (lead.access === "pool") return { text: `Unclaimed · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: "warn" };
+  const waitedOverADay = now.getTime() - new Date(lead.completed_at ?? lead.created_at).getTime() > 24 * 3600 * 1000;
+  if (lead.access === "pool") return { text: `Unclaimed · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: waitedOverADay ? "danger" : "warn" };
   if (lead.status === "won" || lead.status === "lost") return { text: "Closed", tone: "neutral" };
   if (lead.reached_at) return { text: `Spoke ${relativeAge(lead.reached_at, now)}`, tone: "ok" };
   if (lead.last_contacted_at) return { text: `Tried ${relativeAge(lead.last_contacted_at, now)}`, tone: "neutral" };
   if (lead.form_status === "incomplete") return { text: "Form incomplete", tone: "neutral" };
-  return { text: `Not called · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: "warn" };
+  // Not handled yet: amber when new, red once it has waited more than a day.
+  return { text: `Not called · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: waitedOverADay ? "danger" : "warn" };
 }
 
 /**

@@ -2,7 +2,7 @@
 
 import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { markNavigation } from "@/components/admin/back-button";
 import { CalendarClock, ChartColumn, Ellipsis, House, Settings, Users, type LucideIcon } from "lucide-react";
 
@@ -62,7 +62,7 @@ function tourId(target: string): string {
 }
 
 /** Desktop sidebar items. Active = brand tint, brand-ink label at 600 and a blue icon. No dot. */
-export function SideNav({ base = "/admin" }: { base?: string }) {
+export function SideNav({ base = "/admin", todayBadge }: { base?: string; todayBadge?: ReactNode }) {
   const pathname = sectionPath(usePathname() ?? "", useSearchParams().get("from"), base);
   return (
     <>
@@ -79,6 +79,7 @@ export function SideNav({ base = "/admin" }: { base?: string }) {
           >
             <Icon aria-hidden="true" className={`h-[18px] w-[18px] ${active ? "text-brand" : "text-ink-2"}`} strokeWidth={active ? 2.25 : 1.75} />
             {label}
+            {target === "/admin" && todayBadge ? <span className="ml-auto">{todayBadge}</span> : null}
             <Pending variant="side" />
           </Link>
         );
@@ -88,7 +89,7 @@ export function SideNav({ base = "/admin" }: { base?: string }) {
 }
 
 /** Phone and tablet tab bar: solid surface, blue icon and a 600 label on the active tab. */
-export function BottomNav({ base = "/admin" }: { base?: string }) {
+export function BottomNav({ base = "/admin", todayBadge }: { base?: string; todayBadge?: ReactNode }) {
   const rawPath = usePathname() ?? "";
   const pathname = sectionPath(rawPath, useSearchParams().get("from"), base);
   useNavigationDepth(rawPath);
@@ -109,6 +110,7 @@ export function BottomNav({ base = "/admin" }: { base?: string }) {
             >
               <Icon aria-hidden="true" className={`h-[22px] w-[22px] ${active ? "text-brand" : ""}`} strokeWidth={active ? 2.25 : 1.75} />
               {label}
+              {target === "/admin" && todayBadge ? <span className="absolute top-1.5 left-[calc(50%+6px)]">{todayBadge}</span> : null}
               <Pending variant="bottom" />
             </Link>
           );

@@ -126,7 +126,12 @@ export function HomeView({ data, mine, profileId, canClaim = false, showTeam = f
 function reasonContext(item: AttentionItem, now: Date): { text: string; tone: Tone } {
   if ((item.reason === "overdue" || item.reason === "due_today") && item.dueAt) return dueShort(item.dueAt, now);
   if (item.reason === "no_answer") return { text: `No answer ${relativeAge(item.lead.last_contacted_at, now)}`, tone: "warn" };
-  if (item.reason === "uncontacted") return { text: `Not called · ${relativeAge(item.lead.completed_at ?? item.lead.created_at, now)}`, tone: "warn" };
+  if (item.reason === "uncontacted") {
+    // Amber when new, red once it has waited more than a day.
+    const received = item.lead.completed_at ?? item.lead.created_at;
+    const late = now.getTime() - new Date(received).getTime() > 24 * 3600 * 1000;
+    return { text: `${late ? "Waiting" : "Not called"} · ${relativeAge(received, now)}`, tone: late ? "danger" : "warn" };
+  }
   if (item.reason === "no_next_step") {
     return item.lead.last_contacted_at
       ? { text: `Last touch ${relativeAge(item.lead.last_contacted_at, now)}`, tone: "neutral" }
