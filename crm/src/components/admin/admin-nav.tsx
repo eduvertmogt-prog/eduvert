@@ -4,7 +4,7 @@ import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { markNavigation } from "@/components/admin/back-button";
-import { CalendarClock, ChartColumn, Ellipsis, House, Settings, Users, type LucideIcon } from "lucide-react";
+import { CalendarClock, CalendarRange, ChartColumn, Ellipsis, House, Settings, Users, type LucideIcon } from "lucide-react";
 
 type RailItem = { href: string; label: string; icon: LucideIcon };
 
@@ -13,7 +13,7 @@ const TABS: (RailItem & { also?: string[] })[] = [
   { href: "/admin", label: "Today", icon: House },
   { href: "/admin/leads", label: "Leads", icon: Users },
   { href: "/admin/follow-ups", label: "Follow-ups", icon: CalendarClock },
-  { href: "/admin/settings", label: "More", icon: Ellipsis, also: ["/admin/insights"] },
+  { href: "/admin/settings", label: "More", icon: Ellipsis, also: ["/admin/insights", "/admin/schedule"] },
 ];
 
 /** Desktop rail: Insights is listed directly. */
@@ -21,6 +21,7 @@ const RAIL: RailItem[] = [
   { href: "/admin", label: "Today", icon: House },
   { href: "/admin/leads", label: "Leads", icon: Users },
   { href: "/admin/follow-ups", label: "Follow-ups", icon: CalendarClock },
+  { href: "/admin/schedule", label: "Batches", icon: CalendarRange },
   { href: "/admin/insights", label: "Insights", icon: ChartColumn },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ];

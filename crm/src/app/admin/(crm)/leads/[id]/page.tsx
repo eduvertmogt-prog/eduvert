@@ -9,6 +9,7 @@ import { FollowWorkspace } from "@/components/admin/workspace-switcher";
 import { requireProfile, viewerIdForRead } from "@/lib/crm/auth";
 import { getLead } from "@/lib/crm/data";
 import { parseSource } from "@/lib/crm/source";
+import { caseOperations } from "@/lib/db/operations";
 
 type Params = Promise<{ id: string }>;
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -40,14 +41,19 @@ async function LeadDetail({ params, searchParams }: { params: Params; searchPara
   // The lead, its access level for this viewer and the list it was opened from are resolved in one statement.
   // A lead the viewer may not see is a 404, exactly like a lead that does not exist.
   const viewerId = await viewerIdForRead();
-  const [profile, detail] = await Promise.all([requireProfile(), getLead(id, viewerId, source ? { source, userId: viewerId } : null)]);
+  const [profile, detail, ops] = await Promise.all([
+    requireProfile(),
+    getLead(id, viewerId, source ? { source, userId: viewerId } : null),
+    // Fees and batches: returned only with full access (checked in SQL), drawn only on the full page.
+    caseOperations(viewerId, id).catch(() => undefined),
+  ]);
   if (detail.error) return <ErrorState retryHref={`/admin/leads/${id}`}>{detail.error}</ErrorState>;
   if (!detail.lead || detail.access === "none") notFound();
   return (
     <>
       {/* A case link opens in the case's own workspace. */}
       <FollowWorkspace team={detail.lead.team_id} current={profile.workspace} />
-      <LeadDetailView detail={{ ...detail, lead: detail.lead }} profile={profile} now={new Date()} source={source} />
+      <LeadDetailView detail={{ ...detail, lead: detail.lead }} profile={profile} now={new Date()} source={source} ops={detail.access === "full" ? ops : undefined} />
     </>
   );
 }

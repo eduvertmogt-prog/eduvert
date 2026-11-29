@@ -63,6 +63,9 @@ async function lead(team: string, label: string, owner: string | null, number = 
      returning id::text`,
     [team, `${RUN} ${label}`, number, owner ? "contacting" : "new", owner, team === "sa" ? 77777 : null],
   );
+  if (team === "sa") {
+    await sql(`insert into case_payments (id, lead_id, kind, amount_paise, paid_on, reference, recorded_by) values (gen_random_uuid(), $1::uuid, 'deposit', 7777700, current_date, 'UTR-QA', $2::uuid)`, [rows[0].id, P.founder]);
+  }
   return { id: rows[0].id, phone: number };
 }
 
@@ -150,10 +153,10 @@ describe("EduVert team separation", { skip: !enabled }, () => {
     const saInsights = await data.pipelineReport("all", P.saManager);
     const founderInsights = await data.pipelineReport("all", P.founder);
     for (const report of [dmInsights, saInsights, founderInsights]) assert.equal(report.error, "", "Insights failed to load");
-    // Only the SA leads carry revenue (77,777 each); the DM manager's totals must not include it.
-    assert.equal(dmInsights.revenue % 77777 === 0 && dmInsights.revenue > 0, false, `DM insights included SA revenue: ${dmInsights.revenue}`);
-    assert.ok(saInsights.revenue >= 77777 * 2);
-    assert.ok(founderInsights.revenue >= saInsights.revenue);
+    // Only the SA leads carry payments (₹77,777 each); the DM manager's totals must not include them.
+    assert.equal(dmInsights.fees.received % 7777700 === 0 && dmInsights.fees.received > 0, false, `DM insights included SA payments: ${dmInsights.fees.received}`);
+    assert.ok(saInsights.fees.received >= 7777700 * 2);
+    assert.ok(founderInsights.fees.received >= saInsights.fees.received);
   });
 
   test("export: only the exporter's teams", async () => {

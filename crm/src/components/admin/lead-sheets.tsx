@@ -15,18 +15,16 @@ import {
   clearQualification,
   logContact,
   qualifyLead,
-  recordReceivedPayment,
   requestOwnershipChangeAction,
   rescheduleFollowUp,
   scheduleFollowUp,
   type ActionResult,
   type Conflict,
 } from "@/lib/crm/actions";
-import { CONTACT_OPTIONS, LOST_REASONS, OPEN_STAGES, formatInr, statusLabel } from "@/lib/crm/labels";
+import { CONTACT_OPTIONS, LOST_REASONS, OPEN_STAGES, statusLabel } from "@/lib/crm/labels";
 import { istTodayDate } from "@/lib/crm/present";
 import { followUpRequired } from "@/lib/crm/rules";
 import { REASONS, reasonLabel } from "@/lib/crm/access";
-import { formatIst } from "@/lib/crm/time";
 
 /** Runs a server action for the open lead. Adds leadId and the current version; `fields.version` overrides the version. */
 export type Call = (action: (formData: FormData) => Promise<ActionResult>, fields: Record<string, string | string[]>) => Promise<ActionResult>;
@@ -473,7 +471,6 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
   const [outcome, setOutcome] = useState<"" | "won" | "lost">("");
   const [reason, setReason] = useState("");
   const [other, setOther] = useState("");
-  const [deal, setDeal] = useState("");
   const [closedOn, setClosedOn] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -495,7 +492,6 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
     setError("");
     const fields: Record<string, string> = { status: outcome, note };
     if (outcome === "won") {
-      if (deal.trim()) fields.dealValue = deal.replace(/,/g, "").trim();
       if (closedOn) fields.closedOn = closedOn;
     } else {
       fields.lostReason = lostReason;
@@ -535,8 +531,7 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
         {outcome === "" ? <Notes>Choose how the case ended. You can reopen it later.</Notes> : null}
         {outcome === "won" ? (
           <>
-            <Notes>{`This marks the case ${labels.won}. It does not record money received; use Record payment for that (it also marks the case ${labels.won}).`}</Notes>
-            <InputField name="dealValue" label="Pipeline value" hint="Optional. The expected fee, not a payment." inputMode="decimal" prefix="₹" autoComplete="off" enterKeyHint="done" value={deal} onChange={(event) => setDeal(event.currentTarget.value)} />
+            <Notes>{`This marks the case ${labels.won}. Fees and payments are recorded separately, under Fees.`}</Notes>
             <InputField name="closedOn" type="date" label="Close date" hint="Optional. Defaults to today." max={today} value={closedOn} onChange={(event) => setClosedOn(event.currentTarget.value)} />
           </>
         ) : outcome === "lost" ? (
@@ -964,127 +959,6 @@ function QualifyInner({ onClose, call, qualified, onSaved }: Omit<Parameters<typ
         ) : null}
         <SheetError message={error} />
       </form>
-    </Sheet>
-  );
-}
-
-/* Payment: form, then a review that states every consequence -------------------------------------------- */
-
-type PaymentForm = { amount: string; paidOn: string; reference: string };
-
-function parseAmount(raw: string): number | null {
-  const clean = raw.trim().replace(/,/g, "");
-  if (!/^\d+(\.\d{1,2})?$/.test(clean)) return null;
-  const value = Number(clean);
-  return Number.isFinite(value) && value > 0 ? value : null;
-}
-
-export function PaymentSheet({ open, onClose, call, onSaved }: { open: boolean; onClose: () => void; call: Call; onSaved: (result: ActionResult) => void }) {
-  if (!open) return null;
-  return <PaymentInner onClose={onClose} call={call} onSaved={onSaved} />;
-}
-
-function PaymentInner({ onClose, call, onSaved }: Omit<Parameters<typeof PaymentSheet>[0], "open">) {
-  const today = istTodayDate(new Date());
-  const [step, setStep] = useState<"form" | "review">("form");
-  const [form, setForm] = useState<PaymentForm>({ amount: "", paidOn: today, reference: "" });
-  const [errors, setErrors] = useState<Partial<Record<keyof PaymentForm, string>>>({});
-  const [error, setError] = useState("");
-  const [conflict, setConflict] = useState<Conflict | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  function review() {
-    const next: Partial<Record<keyof PaymentForm, string>> = {};
-    if (parseAmount(form.amount) === null) next.amount = "Enter the amount received in rupees, for example 15000 or 15000.50.";
-    if (!form.paidOn || form.paidOn > today) next.paidOn = "Choose a payment date that is not in the future.";
-    if (!/^[A-Za-z0-9][A-Za-z0-9_.:/-]{1,79}$/.test(form.reference.trim().replace(/\s+/g, ""))) next.reference = "Enter the invoice or transfer reference (2 characters or more, no spaces).";
-    setErrors(next);
-    if (Object.keys(next).length === 0) setStep("review");
-  }
-
-  async function confirm(version?: string) {
-    setBusy(true);
-    setError("");
-    const fields: Record<string, string> = { amount: form.amount, paidOn: form.paidOn, reference: form.reference };
-    if (version) fields.version = version;
-    const result = await call(recordReceivedPayment, fields);
-    setBusy(false);
-    if (!result.ok) {
-      setConflict(result.conflict ?? null);
-      setError(result.conflict ? "" : result.error);
-      return;
-    }
-    onSaved(result);
-  }
-
-  const amount = parseAmount(form.amount);
-  return (
-    <Sheet
-      title={step === "form" ? "Record received payment" : "Review payment"}
-      open
-      onClose={onClose}
-      footer={
-        step === "form" ? (
-          <Button variant="primary" size="l" block className="lg:w-auto" type="submit" form="payment-form">
-            Review payment
-          </Button>
-        ) : (
-          <div className="grid grid-cols-[auto_1fr] gap-2 lg:flex lg:justify-end">
-            <Button variant="secondary" size="l" onClick={() => setStep("form")} disabled={busy}>
-              Back to edit
-            </Button>
-            <Button variant="primary" size="l" pending={busy} onClick={() => confirm()}>
-              Confirm payment
-            </Button>
-          </div>
-        )
-      }
-    >
-      {step === "form" ? (
-        <form
-          id="payment-form"
-          className="grid gap-5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            review();
-          }}
-        >
-          <Notes box>Enter only money already received. You’ll review every detail next; nothing is saved until you confirm.</Notes>
-          <InputField name="amount" label="Amount received" inputMode="decimal" prefix="₹" placeholder="e.g. 15,000…" autoComplete="off" enterKeyHint="next" value={form.amount} error={errors.amount} onChange={(event) => setForm({ ...form, amount: event.currentTarget.value })} />
-          <InputField name="paidOn" type="date" label="Payment date" max={today} value={form.paidOn} error={errors.paidOn} onChange={(event) => setForm({ ...form, paidOn: event.currentTarget.value })} />
-          <InputField name="reference" label="Payment reference" placeholder="Invoice or transfer reference" maxLength={80} autoComplete="off" spellCheck={false} enterKeyHint="done" value={form.reference} error={errors.reference} onChange={(event) => setForm({ ...form, reference: event.currentTarget.value })} />
-        </form>
-      ) : (
-        <div className="grid gap-5">
-          <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[15px] leading-[22px]">
-            <dt className="text-[13px] leading-[22px] text-ink-2">Amount</dt>
-            <dd className="font-semibold">{amount !== null ? formatInr(amount) : form.amount}</dd>
-            <dt className="text-[13px] leading-[22px] text-ink-2">Currency</dt>
-            <dd>INR</dd>
-            <dt className="text-[13px] leading-[22px] text-ink-2">Payment date</dt>
-            <dd>{formatIst(`${form.paidOn}T00:00:00+05:30`, false)}</dd>
-            <dt className="text-[13px] leading-[22px] text-ink-2">Reference</dt>
-            <dd className="break-words">{form.reference.trim()}</dd>
-          </dl>
-          <ul className="crm-notice">
-            <li>The case will be marked Enrolled.</li>
-            <li>This can’t be edited or undone in the CRM.</li>
-          </ul>
-          {conflict ? (
-            <ConflictBanner
-              conflict={conflict}
-              busy={busy}
-              onRetry={() => {
-                const fresh = conflict.version;
-                setConflict(null);
-                void confirm(fresh);
-              }}
-              onKeep={onClose}
-            />
-          ) : null}
-          <SheetError message={error} />
-        </div>
-      )}
     </Sheet>
   );
 }

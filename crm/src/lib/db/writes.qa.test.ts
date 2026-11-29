@@ -173,7 +173,6 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     await rejects(w.rescheduleFollowUpRecord({ followUpId: pending.followUpId, dueAt: FUTURE(), note: "x", actor: salesB, expectedVersion: pending.followUpVersion }), "write", permission);
     await rejects(w.reopenFollowUpRecord({ followUpId: toComplete.followUpId, actor: salesB, expectedVersion: completed.followUpVersion }), "write", permission);
     await rejects(w.clearQualificationRecord({ leadId: id, actor: salesB, note: "", expectedVersion: v }), "write", permission);
-    await rejects(w.recordPaymentRecord({ leadId: id, actor: salesB, expectedVersion: v, amountRaw: "1000", referenceRaw: "INV-B-1", paidAt: new Date(Date.now() - 3600_000).toISOString() }), "write", permission);
     assert.equal((await own.assignLeadRecord({ leadId: id, actorId: B_ID, targetId: B_ID, reason: "workload", note: "", expectedVersion: v, requestId: null })).outcome, "forbidden");
     await w.recordChannel(id, salesB, "whatsapp");
     assert.equal(await snapshot(id), before, "a rejected write must leave the lead, activities, follow-ups and events untouched");
@@ -621,44 +620,6 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   });
 
   /* Payments -------------------------------------------------------------------------------------------- */
-
-  test("recording a payment marks the case Enrolled (won) once", async () => {
-    const id = await makeLead({ assignedTo: A_ID, status: "proposal_sent" });
-    const paidAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
-    const result = await w.recordPaymentRecord({ leadId: id, actor: salesA, expectedVersion: await version(id), amountRaw: "15,000.50", referenceRaw: "INV-QA-1001", paidAt });
-    assert.equal(result.outcome, "saved");
-    assert.ok(result.version);
-
-    const row = await leadRow(id);
-    assert.equal(row.status, "won");
-    assert.equal(row.revenue_received, "15000.50");
-    assert.equal(row.revenue_currency, "INR");
-    assert.ok(row.paid_at);
-    assert.equal(row.won_by, A_ID);
-    assert.ok(row.closed_at);
-    assert.equal(await activityCount(id, "payment_recorded"), 1);
-    assert.equal(await activityCount(id, "deal_won"), 1);
-
-    const again = await w.recordPaymentRecord({ leadId: id, actor: salesA, expectedVersion: await version(id), amountRaw: "100", referenceRaw: "INV-QA-1002", paidAt });
-    assert.equal(again.outcome, "recorded");
-  });
-
-  test("a payment on a lead that is already Won logs the payment but not a second deal_won; stale versions conflict", async () => {
-    const id = await makeLead({ assignedTo: A_ID, status: "won", closedAt: new Date(Date.now() - 86400_000).toISOString() });
-    const paidAt = new Date(Date.now() - 3600_000).toISOString();
-    const stale = await version(id);
-    await w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: stale });
-    const before = await snapshot(id);
-    await rejects(w.recordPaymentRecord({ leadId: id, actor: salesA, expectedVersion: stale, amountRaw: "500", referenceRaw: "INV-QA-2001", paidAt }), "conflict");
-    assert.equal(await snapshot(id), before);
-
-    const result = await w.recordPaymentRecord({ leadId: id, actor: salesA, expectedVersion: await version(id), amountRaw: "500", referenceRaw: "INV-QA-2001", paidAt });
-    assert.equal(result.outcome, "saved");
-    assert.equal(await activityCount(id, "payment_recorded"), 1);
-    assert.equal(await activityCount(id, "deal_won"), 0);
-  });
-
-  /* Undo ------------------------------------------------------------------------------------------------ */
 
   test("undo of a status change uses the returned version; a stale version is a conflict", async () => {
     const id = await makeLead({ assignedTo: A_ID });

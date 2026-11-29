@@ -29,6 +29,8 @@ import {
 import { ConflictReview } from "@/components/admin/conflict-review";
 import { LeadBarFlag } from "@/components/admin/lead-bar-flag";
 import { LeadWorkspace, type WorkspaceFollowUp, type WorkspaceLead } from "@/components/admin/lead-workspace";
+import { BatchBlock, FeesBlock } from "@/components/admin/case-operations";
+import type { CaseOperations } from "@/lib/db/operations";
 import { StageGlyph } from "@/components/admin/stage";
 import { Dot, LeadAvatar, NeutralTag, OwnerAvatar, QualityMark, ReviewTag, StageTag, TeamTag, toneText } from "@/components/admin/ui";
 import { WhatsAppIcon } from "@/components/admin/whatsapp-icon";
@@ -37,7 +39,6 @@ import { describeActivity } from "@/lib/crm/activity-text";
 import type { CaseInfo, LeadActivity, getLead } from "@/lib/crm/data";
 import {
   conflictReasonLabel,
-  formatInr,
   formatPhone,
   intentLabel,
   programmeLine,
@@ -62,11 +63,13 @@ export function LeadDetailView({
   profile,
   now,
   source,
+  ops,
 }: {
   detail: LeadDetail & { lead: NonNullable<LeadDetail["lead"]> };
   profile: Pick<CrmProfile, "id" | "role" | "permissions">;
   now: Date;
   source: DetailSource | null;
+  ops?: CaseOperations;
 }) {
   // Pool and summary access get their own, deliberately smaller pages: no contact actions, notes or history.
   if (detail.access === "pool" || detail.access === "summary") return <LimitedLeadView detail={detail} profile={profile} now={now} source={source} />;
@@ -115,13 +118,6 @@ export function LeadDetailView({
         ? `Cleared · first qualified ${formatIst(lead.first_qualified_at)}`
         : "Not qualified",
     qualificationNote: lead.qualification_note,
-    paymentRecorded: lead.revenue_received !== null,
-    paymentLabel: lead.revenue_received != null ? `${formatInr(lead.revenue_received)} · ${formatIst(lead.paid_at, false)}` : "No payment recorded",
-    paymentDetail:
-      lead.revenue_received != null
-        ? (lead.transaction_reference ? `Ref ${lead.transaction_reference}` : null)
-        : null,
-    pipelineAmount: lead.deal_value != null ? formatInr(Number(lead.deal_value)) : null,
     closedLabel: closed && lead.closed_at ? `Closed ${formatIst(lead.closed_at, false)}` : null,
     lostReason: lead.status === "lost" ? lead.lost_reason : null,
   };
@@ -285,7 +281,14 @@ export function LeadDetailView({
 
   const sourceBlock = <Enquiries submissions={info.submissions} reference={lead.reference} now={now} />;
 
-  return <LeadWorkspace lead={workspaceLead} followUps={followUps} selfId={profile.id} team={detail.team} nextHref={nextHref} header={header} lastTouch={lastTouch} before={before} activity={activity} source={sourceBlock} />;
+  const operations = ops ? (
+    <>
+      <FeesBlock leadId={lead.id} ops={ops} canEdit={canEdit} />
+      <BatchBlock leadId={lead.id} team={lead.team_id} ops={ops} canEdit={canEdit} />
+    </>
+  ) : null;
+
+  return <LeadWorkspace lead={workspaceLead} followUps={followUps} selfId={profile.id} team={detail.team} nextHref={nextHref} header={header} lastTouch={lastTouch} before={before} activity={activity} source={sourceBlock} operations={operations} />;
 }
 
 /**

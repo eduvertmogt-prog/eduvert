@@ -1243,49 +1243,86 @@ export async function stageLabels(): Promise<Map<string, string>> {
 }
 
 /** Pipeline totals. "all" is the whole pipeline only with insights.team; otherwise it is the viewer's own leads. */
-export async function pipelineReport(scope: "all" | "mine", viewerId: string, workspace: Workspace) {
+export type CountRow = { key: string; label: string; total: number };
+export type PipelineReport = {
+  error: string;
+  teamAllowed: boolean;
+  /** Every enquiry in scope (cases), then how many are open, enrolled, or closed without enrolling. */
+  completed: number;
+  open: number;
+  enrolled: number;
+  closed: number;
+  qualified: number;
+  stages: CountRow[];
+  programmes: CountRow[];
+  sources: CountRow[];
+  campaigns: { campaign: string; total: number }[];
+  /** Fees in paise: agreed on cases, received (payments not voided), outstanding (positive balances only). */
+  fees: { cases: number; agreed: number; received: number; outstanding: number };
+};
+
+const EMPTY_REPORT: Omit<PipelineReport, "error" | "teamAllowed"> = {
+  completed: 0, open: 0, enrolled: 0, closed: 0, qualified: 0, stages: [], programmes: [], sources: [], campaigns: [],
+  fees: { cases: 0, agreed: 0, received: 0, outstanding: 0 },
+};
+
+/**
+ * Insights for the workspace: cases by the team's own stages, by programme and by source, and the fees ledger. Without
+ * insights.team (or with "mine") only the person's own cases are counted. Nothing here is a sales metric.
+ */
+export async function pipelineReport(scope: "all" | "mine", viewerId: string, workspace: Workspace = null): Promise<PipelineReport> {
   const params = [viewerId, scope === "all"];
-  const filter = `exists (select 1 from v) and ((select teams from v) is null or team_id = any (coalesce((select teams from v), '{}'::text[])))
-    and (($2::boolean and (select insights_team from v)) or assigned_to = (select id from v))`;
+  const scoped = `scoped as (
+         select l.* from leads l
+         where exists (select 1 from v) and ((select teams from v) is null or l.team_id = any (coalesce((select teams from v), '{}'::text[])))
+           and (($2::boolean and (select insights_team from v)) or l.assigned_to = (select id from v))
+       )`;
   try {
-    const [totals, campaigns, team] = await Promise.all([
-      query<{ completed: number; qualified: number; paying: number; revenue: string | number | null; won: number }>(
-        `with ${viewerCte("$1", workspace)}
-         select
-           count(*) filter (where form_status = 'complete')::int as completed,
-           count(*) filter (where first_qualified_at is not null)::int as qualified,
-           count(*) filter (where revenue_received > 0)::int as paying,
-           coalesce(sum(revenue_received), 0) as revenue,
-           count(*) filter (where status = 'won')::int as won
-         from leads
-         where ${filter}`,
-        params,
-      ),
-      query<{ campaign: string; total: number }>(
-        `with ${viewerCte("$1", workspace)}
-         select coalesce(nullif(utm_campaign, ''), 'Not captured') as campaign, count(*)::int as total
-         from leads
-         where form_status = 'complete' and ${filter}
-         group by 1
-         order by total desc, campaign asc
-         limit 8`,
+    const [rows, team] = await Promise.all([
+      query<{ report: Omit<PipelineReport, "error" | "teamAllowed"> }>(
+        `with ${viewerCte("$1", workspace)}, ${scoped},
+           paid as (select p.lead_id, sum(p.amount_paise) filter (where p.voided_at is null)::bigint as received
+                    from case_payments p where p.lead_id in (select id from scoped) group by p.lead_id),
+           fees as (select f.lead_id, f.agreed_paise, coalesce(paid.received, 0) as received
+                    from case_fees f left join paid on paid.lead_id = f.lead_id where f.lead_id in (select id from scoped))
+         select json_build_object(
+           'completed', (select count(*) from scoped),
+           'open', (select count(*) from scoped where status not in ('won', 'lost')),
+           'enrolled', (select count(*) from scoped where status = 'won'),
+           'closed', (select count(*) from scoped where status = 'lost'),
+           'qualified', (select count(*) from scoped where first_qualified_at is not null),
+           'stages', coalesce((select json_agg(json_build_object('key', ps.key, 'label', ps.label, 'total', coalesce(x.total, 0)) order by ps.team_id, ps.position)
+               from pipeline_stages ps
+               left join (select team_id, stage_key, count(*)::int as total from scoped group by 1, 2) x on x.team_id = ps.team_id and x.stage_key = ps.key
+               where ps.active and ((select teams from v) is null or ps.team_id = any (coalesce((select teams from v), '{}'::text[])))), '[]'::json),
+           'programmes', coalesce((select json_agg(json_build_object('key', k, 'label', label, 'total', total) order by total desc, label)
+               from (select coalesce(program, '') as k, coalesce(nullif(program_label, ''), 'Not chosen yet') as label, count(*)::int as total
+                     from scoped group by 1, 2 order by 3 desc limit 12) p), '[]'::json),
+           'sources', coalesce((select json_agg(json_build_object('key', k, 'label', k, 'total', total) order by total desc, k)
+               from (select coalesce(nullif(s.channel, 'website'), nullif(l.utm_source, ''), 'website (no UTM)') as k, count(*)::int as total
+                     from scoped l left join submissions s on s.id = l.submission_id group by 1 order by 2 desc limit 10) q), '[]'::json),
+           'campaigns', coalesce((select json_agg(json_build_object('campaign', campaign, 'total', total) order by total desc, campaign)
+               from (select coalesce(nullif(utm_campaign, ''), 'Not captured') as campaign, count(*)::int as total from scoped group by 1 order by 2 desc limit 8) c), '[]'::json),
+           'fees', json_build_object(
+             'cases', (select count(*) from fees),
+             'agreed', (select coalesce(sum(agreed_paise), 0) from fees),
+             'received', (select coalesce(sum(received), 0) from paid),
+             'outstanding', (select coalesce(sum(greatest(agreed_paise - received, 0)), 0) from fees))
+         ) as report`,
         params,
       ),
       query<{ ok: boolean }>(`select crm_perm($1::uuid, 'insights.team') as ok`, [viewerId]),
     ]);
-    const row = totals[0];
+    const report = rows[0]?.report ?? EMPTY_REPORT;
+    const fees = report.fees ?? EMPTY_REPORT.fees;
     return {
+      ...report,
+      fees: { cases: Number(fees.cases), agreed: Number(fees.agreed), received: Number(fees.received), outstanding: Number(fees.outstanding) },
       error: "",
       teamAllowed: team[0]?.ok === true,
-      completed: row?.completed ?? 0,
-      qualified: row?.qualified ?? 0,
-      paying: row?.paying ?? 0,
-      revenue: row?.revenue == null ? 0 : Number(row.revenue),
-      won: row?.won ?? 0,
-      campaigns: campaigns.map((item) => ({ campaign: item.campaign, total: item.total })),
     };
   } catch {
-    return { error: "Pipeline figures could not be loaded.", teamAllowed: false, completed: 0, qualified: 0, paying: 0, revenue: 0, won: 0, campaigns: [] as { campaign: string; total: number }[] };
+    return { ...EMPTY_REPORT, error: "Insights could not be loaded.", teamAllowed: false };
   }
 }
 

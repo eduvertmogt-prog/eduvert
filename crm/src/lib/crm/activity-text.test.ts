@@ -11,13 +11,13 @@ const format = (iso: string) => `<${iso}>`;
 
 test("stage changes read as a sentence with both stages", () => {
   const line = describeActivity({ ...base, activity_type: "status_changed", previous_value: "new", new_value: "contacting" }, names, format);
-  assert.equal(line.text, "Asha moved the stage from New to Contacting");
+  assert.equal(line.text, "Asha moved the stage from New to Contacted");
   assert.equal(line.tone, "state");
 });
 
 test("assignments name people, not ids", () => {
-  assert.equal(describeActivity({ ...base, activity_type: "lead_reassigned", previous_value: "u1", new_value: "u2" }, names, format).text, "Asha reassigned this lead from Asha to Ravi");
-  assert.equal(describeActivity({ ...base, activity_type: "lead_reassigned", previous_value: "u2", new_value: null }, names, format).text, "Asha unassigned this lead (was Ravi)");
+  assert.equal(describeActivity({ ...base, activity_type: "lead_reassigned", previous_value: "u1", new_value: "u2" }, names, format).text, "Asha reassigned this case from Asha to Ravi");
+  assert.equal(describeActivity({ ...base, activity_type: "lead_reassigned", previous_value: "u2", new_value: null }, names, format).text, "Asha unassigned this case (was Ravi)");
 });
 
 test("call results and notes carry their note as detail", () => {
@@ -46,7 +46,7 @@ test("opening the dialler is quiet", () => {
 test("an undone stage change reads as an undo, never as a note", () => {
   for (const note of ["[undo]", "Undo"]) {
     const line = describeActivity({ ...base, activity_type: "status_changed", previous_value: "interested", new_value: "contacting", note }, names, format);
-    assert.equal(line.text, "Asha undid the stage change (back to Contacting)");
+    assert.equal(line.text, "Asha undid the stage change (back to Contacted)");
     assert.equal(line.detail, null);
   }
   assert.equal(describeActivity({ ...base, activity_type: "lead_reopened", new_value: "new", note: "[undo]" }, names, format).text, "Asha undid the stage change (back to New)");

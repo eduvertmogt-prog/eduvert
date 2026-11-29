@@ -23,7 +23,6 @@ const GROUPS: { reason: AttentionReason; label: string; summary: string; short: 
   { reason: "uncontacted", label: "Not yet called", summary: "to call", short: "to call", tone: "warn" },
   { reason: "due_today", label: "Due today", summary: "due", short: "due", tone: "warn" },
   { reason: "no_next_step", label: "No next step", summary: "no next step", short: "no next", tone: "neutral" },
-  { reason: "incomplete", label: "Incomplete", summary: "incomplete", short: "incompl.", tone: "neutral" },
 ];
 
 const dateFormat = new Intl.DateTimeFormat("en-IN", { timeZone: CRM_TIME_ZONE, weekday: "short", day: "numeric", month: "short" });

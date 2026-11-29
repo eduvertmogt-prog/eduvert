@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { Banknote, BadgeCheck, ChevronRight, CircleDashed, Flame, IndianRupee, Phone, Plus, Snowflake, Sun, UserRound, UserRoundCheck, Mail } from "lucide-react";
+import { BadgeCheck, ChevronRight, CircleDashed, Flame, Phone, Plus, Snowflake, Sun, UserRound, UserRoundCheck, Mail } from "lucide-react";
 import { WhatsAppIcon } from "@/components/admin/whatsapp-icon";
 import { Button, buttonClass } from "@/components/admin/button";
 import { LeadBarFlag } from "@/components/admin/lead-bar-flag";
@@ -18,7 +18,6 @@ import {
   CloseDealSheet,
   MoveSheet,
   OutcomeSheet,
-  PaymentSheet,
   QualifySheet,
   ReopenSheet,
   ScheduleSheet,
@@ -83,11 +82,6 @@ export type WorkspaceLead = {
   qualifiedNow: boolean;
   qualificationLabel: string;
   qualificationNote: string | null;
-  paymentRecorded: boolean;
-  paymentLabel: string;
-  paymentDetail: string | null;
-  /** "₹75,000", or null when no deal value is set. The label "Pipeline value" is drawn by the page. */
-  pipelineAmount: string | null;
   closedLabel: string | null;
   lostReason: string | null;
 };
@@ -96,7 +90,7 @@ export type WorkspaceFollowUp = { id: string; version: string; /** IST weekday (
 
 type ConflictState = { where: "stage" | "quality" | "follow"; conflict: Conflict; retry: (version: string) => void; seenVersion: string };
 type MoveTarget = { id: string; version: string; note: string; dueLabel: string };
-type SheetName = "outcome" | "schedule" | "move" | "close" | "reopen" | "assign" | "approve" | "request" | "qualify" | "payment" | null;
+type SheetName = "outcome" | "schedule" | "move" | "close" | "reopen" | "assign" | "approve" | "request" | "qualify" | null;
 
 const QUALITY_ICON = { hot: Flame, warm: Sun, cold: Snowflake, unrated: CircleDashed } as const;
 const STAGE_OPTIONS = OPEN_STAGES.map((option) => ({ ...option, ...stageHue(option.value), glyph: <StageGlyph status={option.value} size={14} /> }));
@@ -129,6 +123,7 @@ export function LeadWorkspace({
   before,
   activity,
   source,
+  operations,
 }: {
   lead: WorkspaceLead;
   followUps: WorkspaceFollowUp[];
@@ -140,6 +135,8 @@ export function LeadWorkspace({
   before: ReactNode;
   activity: ReactNode;
   source: ReactNode;
+  /** Fees, batch and live classes (drawn by the page with full access only). */
+  operations?: ReactNode;
 }) {
   const router = useRouter();
   const toast = useToast();
@@ -296,7 +293,7 @@ export function LeadWorkspace({
         return;
       }
       const previous = result.previous;
-      if (previous && !lead.paymentRecorded) offerUndo(`Stage changed to ${stageName(next)}.`, result, () => undoStage(previous, result.version ?? version));
+      if (previous) offerUndo(`Stage changed to ${stageName(next)}.`, result, () => undoStage(previous, result.version ?? version));
       else toast.show({ text: `Stage changed to ${stageName(next)}.` });
     })();
   }
@@ -632,16 +629,6 @@ export function LeadWorkspace({
                   ) : null}
                 </div>
 
-                {lead.pipelineAmount ? (
-                  <div className="crm-prow">
-                    <p className="crm-prow-lab">
-                      <Banknote aria-hidden="true" className="crm-prow-ic" strokeWidth={1.75} />
-                      Pipeline value
-                    </p>
-                    <p className="crm-prow-val text-[15px] leading-5 font-semibold tabular-nums lg:text-[14px]">{lead.pipelineAmount}</p>
-                  </div>
-                ) : null}
-
                 {canEdit && !closed ? (
                   <div className="crm-prow-act">
                     <Button variant="secondary" onClick={() => setSheet("close")}>
@@ -728,7 +715,7 @@ export function LeadWorkspace({
               </Block>
             ) : null}
 
-            <Block title="Qualification and payment" className="crm-sales">
+            <Block title="Qualified" className="crm-sales">
               <dl className="grid gap-4">
                 <div className="crm-qrow">
                   <dt className="crm-qrow-lab">
@@ -749,27 +736,10 @@ export function LeadWorkspace({
                     </dd>
                   ) : null}
                 </div>
-                <div className="crm-qrow">
-                  <dt className="crm-qrow-lab">
-                    <IndianRupee aria-hidden="true" className={`crm-prow-ic ${lead.paymentRecorded ? "!text-ok" : ""}`} strokeWidth={1.75} />
-                    Received payment
-                  </dt>
-                  <dd className={`crm-qrow-val ${lead.paymentRecorded ? "font-semibold tabular-nums" : ""}`}>{lead.paymentLabel}</dd>
-                  {canQualifyOrPay && canEdit && !lead.paymentRecorded ? (
-                    <dd className="crm-qrow-btn">
-                      <Button variant="secondary" className="min-w-24 justify-center" onClick={() => setSheet("payment")}>
-                        Record
-                      </Button>
-                    </dd>
-                  ) : null}
-                  <dd className="crm-qrow-sub">
-                    {lead.paymentDetail ? <span className="break-words">{lead.paymentDetail}</span> : null}
-                    <span className="text-[12px] leading-4 text-ink-3">Recording a payment marks the case Enrolled.</span>
-                  </dd>
-                </div>
               </dl>
-              {!canQualifyOrPay ? <p className="mt-4 text-[13px] leading-[18px] text-ink-3 lg:mt-2">Qualification and payment open once the enquiry is complete.</p> : null}
+              {!canQualifyOrPay ? <p className="mt-4 text-[13px] leading-[18px] text-ink-3 lg:mt-2">Qualification opens once the enquiry is complete.</p> : null}
             </Block>
+            {operations}
           </div>
 
           <div aria-hidden="true" className="hidden w-px self-stretch bg-line lg:block" />
@@ -855,12 +825,12 @@ export function LeadWorkspace({
         open={sheet === "reopen"}
         onClose={() => setSheet(null)}
         call={call}
-        closed={{ status: lead.status, lostReason: lead.lostReason, closedLabel: lead.closedLabel, paymentLabel: lead.paymentRecorded ? lead.paymentLabel : null }}
+        closed={{ status: lead.status, lostReason: lead.lostReason, closedLabel: lead.closedLabel, paymentLabel: null }}
         stages={lead.stages}
         onSaved={(result) => {
           setSheet(null);
           const previous = result.previous;
-          if (previous && result.version && !lead.paymentRecorded) offerUndo("Lead reopened.", result, () => undoStage(previous, result.version as string));
+          if (previous && result.version) offerUndo("Lead reopened.", result, () => undoStage(previous, result.version as string));
           else toast.show({ text: "Lead reopened." });
         }}
       />
@@ -912,15 +882,6 @@ export function LeadWorkspace({
         onSaved={(result) => {
           setSheet(null);
           toast.show({ text: result.notice || (lead.qualifiedNow ? "Qualification cleared." : "Lead qualified.") });
-        }}
-      />
-      <PaymentSheet
-        open={sheet === "payment"}
-        onClose={() => setSheet(null)}
-        call={call}
-        onSaved={(result) => {
-          setSheet(null);
-          toast.show({ text: result.notice || "Payment recorded. The case is now Enrolled." });
         }}
       />
     </>

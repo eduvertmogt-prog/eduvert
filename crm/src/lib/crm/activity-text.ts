@@ -67,19 +67,19 @@ export function describeActivity(
     case "status_changed":
       return said(`moved the stage from ${previous ? statusLabel(previous) : "New"} to ${next ? statusLabel(next) : "a new stage"}`, "state", note);
     case "lead_reopened":
-      return said(`reopened the lead as ${next ? statusLabel(next) : "open"}`, "state", note);
+      return said(`reopened the case as ${next ? statusLabel(next) : "open"}`, "state", note);
     case "deal_won":
       return said("closed the case as enrolled", "state", note);
     case "deal_lost":
       return said("closed the case without enrolment", "state", note);
     case "lead_claimed":
-      return said("claimed this lead", "state");
+      return said("claimed this case", "state");
     case "lead_assigned":
-      return said(`assigned this lead to ${name(next)}`, "state");
+      return said(`assigned this case to ${name(next)}`, "state");
     case "lead_reassigned":
-      return next ? said(`reassigned this lead from ${name(previous)} to ${name(next)}`, "state", note) : said(`unassigned this lead (was ${name(previous)})`, "state", note);
+      return next ? said(`reassigned this case from ${name(previous)} to ${name(next)}`, "state", note) : said(`unassigned this case (was ${name(previous)})`, "state", note);
     case "lead_released":
-      return said(`released this lead to unclaimed enquiries (was ${name(previous)})`, "state", note);
+      return said(`released this case to unclaimed enquiries (was ${name(previous)})`, "state", note);
     case "ownership_requested":
       return said(next === "release" ? "asked to release this lead" : "asked to hand this lead over", "plain", note);
     case "ownership_request_declined":
@@ -87,7 +87,7 @@ export function describeActivity(
     case "no_answer":
       return said("called: no answer", "plain", note);
     case "spoke_to_prospect":
-      return said("spoke to the prospect", "plain", note);
+      return said("spoke to them", "plain", note);
     case "call_back_requested":
       return said("logged a call back request", "plain", note);
     case "contact_other":
@@ -107,15 +107,37 @@ export function describeActivity(
     case "quality_changed":
       return said(`set quality to ${next ? qualityLabel(next) : "Unrated"} (was ${previous ? qualityLabel(previous) : "Unrated"})`);
     case "lead_qualified":
-      return said("marked the lead as qualified", "state", note);
+      return said("marked the case as qualified", "state", note);
     case "qualification_cleared":
       return said("cleared the qualification", "state", note);
     case "qualification_restored":
       return said("restored the qualification", "state", note);
     case "payment_recorded": {
       const amount = Number(next);
-      return said(`recorded a payment of ${Number.isFinite(amount) ? formatInr(amount) : "an amount"}`, "state");
+      const kind = activity.note === "deposit" ? "deposit" : activity.note === "instalment" ? "instalment" : "payment";
+      return said(`recorded a ${kind} of ${Number.isFinite(amount) ? formatInr(amount) : "an amount"}`, "state");
     }
+    case "payment_voided": {
+      const amount = Number(next);
+      return said(`voided a payment of ${Number.isFinite(amount) ? formatInr(amount) : "an amount"}`, "state", note);
+    }
+    case "fee_agreed": {
+      const amount = Number(next) / 100;
+      const was = previous ? Number(previous) / 100 : null;
+      return said(`set the agreed fee to ${Number.isFinite(amount) ? formatInr(amount) : "an amount"}${was != null && Number.isFinite(was) ? ` (was ${formatInr(was)})` : ""}`, "state");
+    }
+    case "batch_changed": {
+      const [action, ...rest] = (next ?? "").split(": ");
+      const batch = rest.join(": ") || "a batch";
+      const verb = { seat: `gave them a seat in ${batch}`, promote: `moved them from the waitlist into a seat in ${batch}`, waitlist: `added them to the waitlist for ${batch}`, remove: `removed them from ${batch}` }[action] ?? `changed their batch (${batch})`;
+      return said(verb, "state");
+    }
+    case "live_class_booked":
+      return {
+        text: next === "booked" ? `Booked a live class: ${note ?? ""}` : `Live class booking needs a call (${next === "over_capacity" ? "the session was full" : "the session had closed"}): ${note ?? ""}`,
+        detail: null,
+        tone: next === "booked" ? "plain" : "state",
+      };
     default:
       return { text: capitalise(activity.activity_type.replaceAll("_", " ")), detail: note, tone: "plain" };
   }

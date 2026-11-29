@@ -21,7 +21,6 @@ import {
   logContactRecord,
   qualifyLeadRecord,
   recordChannel,
-  recordPaymentRecord,
   reopenFollowUpRecord,
   rescheduleFollowUpRecord,
   scheduleFollowUpRecord,
@@ -57,6 +56,16 @@ import { CHANNELS, programmeFor } from "@/lib/crm/programmes";
 import { manualEnquiryRecord, normaliseEmail, normalisePhone } from "@/lib/db/intake";
 import { setWorkspaceRecord } from "@/lib/db/onboarding";
 import { discardHeldRecord, fileHeldRecord } from "@/lib/db/held";
+import {
+  cancelLiveClassRecord,
+  placeInBatchRecord,
+  recordCasePaymentRecord,
+  saveBatchRecord,
+  saveLiveClassRecord,
+  setCaseFeeRecord,
+  voidCasePaymentRecord,
+} from "@/lib/db/operations";
+import { parseInrAmount, paymentReference } from "@/lib/crm/payment";
 import { saveTourRecord } from "@/lib/db/onboarding";
 import { TOUR_VERSION } from "@/lib/crm/tour";
 
@@ -470,15 +479,6 @@ const QUALIFY_NOTICE: Record<string, string> = {
   saved: "Lead qualified.",
 };
 
-const PAYMENT_ERROR: Record<string, string> = {
-  missing: "Lead not found.",
-  incomplete: "This enquiry is not complete yet.",
-  recorded: "Received revenue is already recorded for this lead.",
-  amount: "Enter the amount actually received, in rupees.",
-  reference: "Enter the payment reference.",
-  date: "The payment date cannot be in the future.",
-};
-
 export async function qualifyLead(formData: FormData): Promise<ActionResult> {
   const profile = await currentProfile();
   if (!profile || !canRecordCrmOutcome(profile)) return { ok: false, error: "Sign in again." };
@@ -519,33 +519,6 @@ export async function clearQualification(formData: FormData): Promise<ActionResu
   }
 }
 
-/** Records money received and marks the case Enrolled (won). */
-export async function recordReceivedPayment(formData: FormData): Promise<ActionResult> {
-  const profile = await currentProfile();
-  if (!profile || !canRecordCrmOutcome(profile)) return { ok: false, error: "Sign in again." };
-  const leadId = uuid(formData, "leadId");
-  if (!leadId) return { ok: false, error: "Lead not found." };
-  const version = versionOf(formData);
-  if (!version) return { ok: false, error: STALE };
-  const paidOn = text(formData, "paidOn", 10);
-  try {
-    const result = await recordPaymentRecord({
-      leadId,
-      actor: actorOf(profile),
-      expectedVersion: version,
-      amountRaw: text(formData, "amount", 20),
-      referenceRaw: text(formData, "reference", 80),
-      paidAt: paidOn ? istDateBound(paidOn) : null,
-    });
-    if (result.outcome !== "saved") {
-      return { ok: false, error: PAYMENT_ERROR[result.outcome] ?? GENERIC };
-    }
-    revalidateAfterReply("/admin", "layout");
-    return { ok: true, error: "", notice: "Payment recorded. The case is now Enrolled.", ...(result.version ? { version: result.version } : {}) };
-  } catch (error) {
-    return failure(error);
-  }
-}
 
 export async function setLeadQuality(formData: FormData): Promise<ActionResult> {
   const leadId = uuid(formData, "leadId");
@@ -1093,6 +1066,179 @@ export async function discardHeldEnquiry(formData: FormData): Promise<ActionResu
     if (outcome === "not_found") return { ok: false, error: "You can’t change this enquiry." };
     revalidateAfterReply("/admin", "layout");
     return { ok: true, error: "", notice: outcome === "already" ? "Already handled." : "Discarded. The original is kept." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/* Fees and payments ------------------------------------------------------------------------------------- */
+
+const NOT_YOURS = "You can’t change this case. Claim it first, or ask its owner or a manager.";
+
+function paiseOf(formData: FormData, key: string): number | null {
+  const rupees = parseInrAmount(text(formData, key, 20));
+  return rupees == null ? null : Math.round(rupees * 100);
+}
+
+/** The fee agreed with the family. Carries the revision the person saw: two people cannot overwrite each other. */
+export async function setCaseFee(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  const revision = Number(text(formData, "revision", 10) || "0");
+  const agreed = paiseOf(formData, "agreed");
+  if (!leadId || !Number.isInteger(revision)) return { ok: false, error: GENERIC };
+  if (agreed == null || agreed > 100_000_000) return { ok: false, error: "Enter the agreed fee in rupees, up to ₹10,00,000." };
+  try {
+    const outcome = await setCaseFeeRecord(profile.id, leadId, agreed, revision);
+    if (outcome === "not_found") return { ok: false, error: NOT_YOURS };
+    if (outcome === "conflict") return { ok: false, error: "Someone changed the agreed fee while you were editing. Refresh to see it." };
+    if (outcome === "amount") return { ok: false, error: "Enter the agreed fee in rupees, up to ₹10,00,000." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Agreed fee saved." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** A deposit or instalment received. The payment ID comes from the screen, so pressing Save twice records it once. */
+export async function recordCasePayment(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  const paymentId = uuid(formData, "paymentId");
+  if (!leadId || !paymentId) return { ok: false, error: GENERIC };
+  const kind = text(formData, "kind", 20);
+  const amount = paiseOf(formData, "amount");
+  if (amount == null || amount > 100_000_000) return { ok: false, error: "Enter the amount received in rupees." };
+  const paidOn = text(formData, "paidOn", 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) return { ok: false, error: "Choose the date it was paid." };
+  const referenceRaw = text(formData, "reference", 80);
+  const reference = referenceRaw ? paymentReference(referenceRaw) : "";
+  if (reference == null) return { ok: false, error: "Use letters, numbers and - _ . : / for the reference (UTR, receipt or invoice)." };
+  try {
+    const outcome = await recordCasePaymentRecord({ actorId: profile.id, paymentId, leadId, kind, amountPaise: amount, paidOn, reference });
+    if (outcome === "not_found") return { ok: false, error: NOT_YOURS };
+    if (outcome === "kind") return { ok: false, error: "Choose deposit or instalment." };
+    if (outcome === "date") return { ok: false, error: "The payment date can’t be in the future." };
+    if (outcome === "amount") return { ok: false, error: "Enter the amount received in rupees." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: outcome === "duplicate" ? "Already recorded." : "Payment recorded." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** A mistaken payment is voided with a reason, never deleted or edited. */
+export async function voidCasePayment(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const paymentId = uuid(formData, "paymentId");
+  if (!paymentId) return { ok: false, error: GENERIC };
+  try {
+    const outcome = await voidCasePaymentRecord(profile.id, paymentId, text(formData, "reason", 300));
+    if (outcome === "not_found") return { ok: false, error: NOT_YOURS };
+    if (outcome === "reason") return { ok: false, error: "Say why it is being voided (for example: entered twice, wrong amount)." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: outcome === "already" ? "Already voided." : "Payment voided. It stays in the ledger, struck through." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/* Batches and live classes -------------------------------------------------------------------------------- */
+
+const BATCH_ACTIONS = new Set(["seat", "waitlist", "promote", "remove"]);
+
+export async function placeInBatch(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const batchId = uuid(formData, "batchId");
+  const leadId = uuid(formData, "leadId");
+  const action = text(formData, "action", 20);
+  if (!batchId || !leadId || !BATCH_ACTIONS.has(action)) return { ok: false, error: GENERIC };
+  try {
+    const outcome = await placeInBatchRecord(profile.id, batchId, leadId, action);
+    if (outcome === "not_found") return { ok: false, error: NOT_YOURS };
+    if (outcome === "full") return { ok: false, error: "That batch is full. Add them to the waitlist instead." };
+    revalidateAfterReply("/admin", "layout");
+    const done = { seat: "Seat taken.", promote: "Moved from the waitlist into a seat.", waitlist: "Added to the waitlist.", remove: "Removed from the batch." }[action];
+    return { ok: true, error: "", notice: outcome === "already" ? "Nothing to change." : done };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function saveBatch(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const team = text(formData, "team", 10);
+  const program = text(formData, "program", 80);
+  if (!programmeFor(team, program)) return { ok: false, error: "Choose the course." };
+  const name = text(formData, "name", 80).replace(/\s+/g, " ");
+  if (name.length < 2) return { ok: false, error: "Name the batch (for example: Weekend, Jan 2027)." };
+  const startsOn = text(formData, "startsOn", 10);
+  if (!DATE.test(startsOn)) return { ok: false, error: "Choose the start date." };
+  const endsOn = text(formData, "endsOn", 10) || null;
+  const closesOn = text(formData, "closesOn", 10) || null;
+  if ((endsOn && !DATE.test(endsOn)) || (closesOn && !DATE.test(closesOn))) return { ok: false, error: "Check the dates." };
+  if (endsOn && endsOn < startsOn) return { ok: false, error: "The batch can’t end before it starts." };
+  const mode = text(formData, "mode", 20) || null;
+  if (mode && !["classroom", "online", "hybrid"].includes(mode)) return { ok: false, error: "Choose classroom, online or hybrid." };
+  const capacity = Number(text(formData, "capacity", 5));
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 500) return { ok: false, error: "Seats must be a whole number from 1 to 500." };
+  const batchId = uuid(formData, "batchId");
+  const revision = Number(text(formData, "revision", 10) || "0");
+  try {
+    const result = await saveBatchRecord({
+      actorId: profile.id, batchId, team, program, name, startsOn, endsOn, closesOn, mode, capacity,
+      accepting: text(formData, "accepting", 5) !== "false", revision,
+    });
+    if (result.outcome === "forbidden" || result.outcome === "not_found") return { ok: false, error: "Only this team’s managers and Founders can change batches." };
+    if (result.outcome === "conflict") return { ok: false, error: "Someone changed this batch while you were editing. Refresh to see it." };
+    if (result.outcome === "capacity") return { ok: false, error: "More students are seated than that. Move some to the waitlist first." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: batchId ? "Batch saved." : "Batch added." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function saveLiveClass(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const team = text(formData, "team", 10);
+  const startsAt = istLocalToUtc(text(formData, "startsAt", 20));
+  if (!startsAt) return { ok: false, error: "Choose the date and time (IST)." };
+  const mode = text(formData, "mode", 20);
+  if (!["classroom", "online"].includes(mode)) return { ok: false, error: "Choose classroom or online." };
+  const capacityRaw = text(formData, "capacity", 5);
+  const capacity = capacityRaw ? Number(capacityRaw) : null;
+  if (capacity !== null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 500)) return { ok: false, error: "Seats must be blank (no limit) or 1 to 500." };
+  try {
+    const result = await saveLiveClassRecord(profile.id, team, startsAt, mode, capacity);
+    if (result.outcome === "forbidden") return { ok: false, error: "Only this team’s managers and Founders can add live classes." };
+    if (result.outcome === "past") return { ok: false, error: "Choose a time in the future." };
+    if (result.outcome === "exists") return { ok: false, error: "There is already a session at that time." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Live class added. The website shows it within a few minutes." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function cancelLiveClass(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const sessionId = uuid(formData, "sessionId");
+  if (!sessionId) return { ok: false, error: GENERIC };
+  try {
+    const outcome = await cancelLiveClassRecord(profile.id, sessionId);
+    if (outcome === "not_found") return { ok: false, error: "Only this team’s managers and Founders can cancel live classes." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: outcome === "already" ? "Already cancelled." : "Cancelled. Booked students are not told automatically; call them." };
   } catch {
     return { ok: false, error: GENERIC };
   }

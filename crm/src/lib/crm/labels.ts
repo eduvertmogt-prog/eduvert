@@ -1,10 +1,10 @@
 export const STATUS_OPTIONS = [
   { value: "new", label: "New" },
-  { value: "contacting", label: "Contacting" },
-  { value: "interested", label: "Interested" },
-  { value: "proposal_sent", label: "Proposal Sent" },
-  { value: "won", label: "Won" },
-  { value: "lost", label: "Lost" },
+  { value: "contacting", label: "Contacted" },
+  { value: "interested", label: "In progress" },
+  { value: "proposal_sent", label: "Deciding" },
+  { value: "won", label: "Enrolled" },
+  { value: "lost", label: "Not enrolled" },
 ] as const;
 
 export const QUALITY_OPTIONS = [
@@ -16,13 +16,13 @@ export const QUALITY_OPTIONS = [
 
 export const CONTACT_OPTIONS = [
   { value: "no_answer", label: "No answer" },
-  { value: "spoke_to_prospect", label: "Spoke to prospect" },
+  { value: "spoke_to_prospect", label: "Spoke to them" },
   { value: "call_back_requested", label: "Call back requested" },
   { value: "contact_other", label: "Other" },
 ] as const;
 
 const ACTIVITY_LABELS: Record<string, string> = {
-  lead_submitted: "Lead submitted",
+  lead_submitted: "Enquiry received",
   re_enquired: "Enquired again",
   contact_conflict_flagged: "Flagged for review",
   contact_conflict_resolved: "Review recorded",
@@ -34,7 +34,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   lead_reassigned: "Reassigned",
   lead_reopened: "Reopened",
   no_answer: "Called — no answer",
-  spoke_to_prospect: "Spoke to prospect",
+  spoke_to_prospect: "Called — spoke to them",
   call_back_requested: "Call back requested",
   contact_other: "Contact logged",
   whatsapp_opened: "WhatsApp opened",
@@ -43,13 +43,17 @@ const ACTIVITY_LABELS: Record<string, string> = {
   follow_up_scheduled: "Follow-up scheduled",
   follow_up_completed: "Follow-up completed",
   follow_up_rescheduled: "Follow-up rescheduled",
-  deal_won: "Marked won",
-  deal_lost: "Marked lost",
-  quality_changed: "Lead quality changed",
-  lead_qualified: "Lead qualified",
+  deal_won: "Closed as enrolled",
+  deal_lost: "Closed, not enrolled",
+  quality_changed: "Quality changed",
+  lead_qualified: "Qualified",
   qualification_cleared: "Qualification cleared",
   qualification_restored: "Qualification restored",
-  payment_recorded: "Received payment recorded",
+  payment_recorded: "Payment recorded",
+  payment_voided: "Payment voided",
+  fee_agreed: "Agreed fee set",
+  batch_changed: "Batch changed",
+  live_class_booked: "Live class booked",
 };
 
 export function labelOf(options: readonly { value: string; label: string }[], value: string | null | undefined): string {

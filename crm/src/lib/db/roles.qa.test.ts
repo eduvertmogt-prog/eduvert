@@ -404,7 +404,6 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
         ["call", () => w.logContactRecord({ leadId: mineB.id, actor, kind: "spoke_to_prospect", note: "", dueAt: null, followUpNote: "" })],
         ["follow-up", () => w.scheduleFollowUpRecord({ leadId: mineB.id, actor, assigneeId: null, dueAt: new Date(Date.now() + 86400000).toISOString(), note: "" })],
         ["qualify", () => w.qualifyLeadRecord({ leadId: mineB.id, actor, note: "", expectedVersion: before })],
-        ["payment", () => w.recordPaymentRecord({ leadId: mineB.id, actor, expectedVersion: before, amountRaw: "1000", referenceRaw: "UTR-X", paidAt: new Date().toISOString() })],
       ];
       for (const [name, attempt] of attempts) {
         await assert.rejects(attempt, (error: Error) => {

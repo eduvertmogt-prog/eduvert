@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
-import { ChartColumn, ChevronRight, Compass, Settings as SettingsIcon, UsersRound } from "lucide-react";
+import { ChartColumn, ChevronRight, Compass, Settings as SettingsIcon, UsersRound, CalendarRange } from "lucide-react";
 import { SignOutButton } from "@/components/admin/sign-out-button";
 import { RequestList } from "@/components/admin/team-settings";
 import { Page, PageHeader, SectionLabel, SkeletonLines } from "@/components/admin/ui";
@@ -64,7 +64,14 @@ async function Settings() {
         <li className="lg:hidden">
           <Link href="/admin/insights" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail">
             <ChartColumn aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
-            <span className="t-body flex-1">Pipeline insights</span>
+            <span className="t-body flex-1">Insights</span>
+            <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
+          </Link>
+        </li>
+        <li className="lg:hidden">
+          <Link href="/admin/schedule" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail">
+            <CalendarRange aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
+            <span className="t-body flex-1">Batches and live classes</span>
             <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
           </Link>
         </li>
@@ -122,8 +129,8 @@ async function Settings() {
         <Fact>Logging “No answer” needs a follow-up time. It starts as 11 am on the next working day (Monday to Saturday), and you can pick another.</Fact>
         <Fact>Saving a call result marks the lead’s follow-ups that are due today or overdue as done. A follow-up on a later day stays open unless you tick it. Tapping Call or WhatsApp on its own doesn’t mark anything done.</Fact>
         <Fact>A lead with nothing scheduled shows under “No next step” on Today, so none gets lost between lists.</Fact>
-        <Fact>Stage changes, quality, Done and Move can be undone for a few seconds. Call logs, notes, owner changes, qualification and payments can’t.</Fact>
-        <Fact>Recording a payment saves the amount in the CRM and marks the lead Enrolled.</Fact>
+        <Fact>Stage changes, quality, Done and Move can be undone for a few seconds. Call logs, notes, owner changes, qualification, fees and payments can’t.</Fact>
+        <Fact>Payments are recorded under Fees on the case: deposits and instalments against the agreed fee. They never change the stage, and a mistake is voided with a reason, not deleted.</Fact>
         <Fact>Won and lost leads stay in the CRM and leave the follow-up lists. Reopen brings them back.</Fact>
         {admin ? <Fact>People join by invitation only. Create one under Team & Permissions and send them the link; they sign in once with that Google account.</Fact> : null}
       </ul>

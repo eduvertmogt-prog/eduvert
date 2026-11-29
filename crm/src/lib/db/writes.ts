@@ -1,6 +1,5 @@
 import type { Actor } from "@/lib/crm/rules";
 import { CrmConflictError, CrmWriteError, query } from "@/lib/db/client";
-import { parseInrAmount, paymentReference } from "@/lib/crm/payment";
 import { describeActivity } from "@/lib/crm/activity-text";
 
 /*
@@ -781,68 +780,6 @@ export async function clearQualificationRecord(input: {
     current: state.qualified ? "qualified" : "not qualified",
     attempted: "not qualified",
   }));
-}
-
-/**
- * Records money received and marks the case enrolled (won). One payment per case until the fee ledger replaces this.
- */
-export async function recordPaymentRecord(input: {
-  leadId: string;
-  actor: Actor;
-  expectedVersion: string;
-  amountRaw: string;
-  referenceRaw: string;
-  paidAt: string | null;
-}): Promise<{ outcome: "missing" | "incomplete" | "recorded" | "amount" | "reference" | "date" | "saved"; version: string | null }> {
-  const { actor, expectedVersion } = input;
-  const amount = parseInrAmount(input.amountRaw);
-  if (amount === null) return { outcome: "amount", version: null };
-  const reference = paymentReference(input.referenceRaw);
-  if (!reference) return { outcome: "reference", version: null };
-  const paidAt = input.paidAt ? new Date(input.paidAt) : null;
-  if (!paidAt || Number.isNaN(paidAt.getTime()) || paidAt.getTime() > Date.now()) return { outcome: "date", version: null };
-  const saved = await query<Diag & { updated: string | null; new_version: string | null; form_complete: boolean | null }>(
-    `with ${leadDiag("$1", "$5")},
-     updated as (
-       update leads set
-         revenue_received = $2::numeric,
-         revenue_currency = 'INR',
-         paid_at = $3::timestamptz,
-         transaction_reference = $4,
-         won_by = $5::uuid,
-         status = 'won',
-         closed_at = coalesce(closed_at, $3::timestamptz)
-       where id = $1::uuid
-         and form_status = 'complete'
-         and revenue_received is null
-         and public.crm_can_edit($5::uuid, assigned_to, team_id)
-         and updated_at = $6::timestamptz
-       returning id, updated_at::text as version
-     ),
-     logged as (
-       insert into lead_activities (lead_id, actor_user_id, activity_type, new_value)
-       select id, $5::uuid, 'payment_recorded', $2::text from updated
-       returning id
-     ),
-     won_log as (
-       insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value)
-       select updated.id, $5::uuid, 'deal_won', cur.status, 'won'
-       from updated join cur on cur.id = updated.id
-       where cur.status is distinct from 'won'
-       returning id
-     )
-     select ${DIAG_COLUMNS}, (select id::text from updated) as updated, (select version from updated) as new_version,
-       (select form_status = 'complete' from leads where id = $1::uuid) as form_complete`,
-    [input.leadId, amount, paidAt.toISOString(), reference, actor.id, expectedVersion],
-  );
-  const result = saved[0];
-  if (result?.updated) return { outcome: "saved", version: result.new_version };
-  if (!result?.found) throw new CrmWriteError("Lead not found.");
-  const denied = denial(result, actor);
-  if (denied) throw denied;
-  if (result.paid) return { outcome: "recorded", version: null };
-  if (!result.form_complete) return { outcome: "incomplete", version: null };
-  return failLead(result, actor, input.leadId, expectedVersion, (state) => ({ field: "status", current: state.status ?? "", attempted: "won" }));
 }
 
 /**
