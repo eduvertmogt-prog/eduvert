@@ -1,0 +1,898 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { crmAuth } from "@/lib/auth/server";
+import { currentProfile } from "@/lib/crm/auth";
+import { qualityLabel, statusLabel } from "@/lib/crm/labels";
+import { canRecordCrmOutcome } from "@/lib/crm/permissions";
+import { UNDO_NOTE, actorOf, followUpRequired, type Actor } from "@/lib/crm/rules";
+import { PERMISSIONS, isPermissionKey, isRole, normaliseLookupPhone, reasonOk, type Role } from "@/lib/crm/access";
+import { formatIst, istDateBound, istLocalToUtc } from "@/lib/crm/time";
+import { CrmConflictError, CrmWriteError } from "@/lib/db/client";
+import {
+  addNoteRecord,
+  changeStatusRecord,
+  clearQualificationRecord,
+  completeFollowUpRecord,
+  logContactRecord,
+  qualifyLeadRecord,
+  recordChannel,
+  recordPaymentRecord,
+  reopenFollowUpRecord,
+  rescheduleFollowUpRecord,
+  scheduleFollowUpRecord,
+  setQualityRecord,
+  stagePhaseRecord,
+  resolveConflictRecord,
+} from "@/lib/db/writes";
+import {
+  assignLeadRecord,
+  cancelOwnershipRequest,
+  claimLeadRecord,
+  declineOwnershipRequest,
+  visibleOwner,
+  phoneLookup,
+  requestOwnershipChange,
+  type AssignOutcome,
+} from "@/lib/db/ownership";
+import {
+  acceptInvitation as acceptInvitationRecord,
+  createInvitation,
+  invitationPreview,
+  revokeInvitation as revokeInvitationRecord,
+  setCapacity,
+  setMemberActive,
+  setMemberName,
+  setMemberTeams,
+  setMemberRole,
+  setRolePermission,
+  setUserPermission,
+} from "@/lib/db/admin";
+import { sessionUser } from "@/lib/crm/auth";
+import { saveTourRecord } from "@/lib/db/onboarding";
+import { TOUR_VERSION } from "@/lib/crm/tour";
+
+/** What is saved now ("current") versus what the user tried to save ("attempted"), with the record's current version for a retry. */
+export type Conflict = { field: string; current: string; attempted: string; version: string; /** What changed, in a sentence, when known. */ summary?: string };
+
+/** What an action changed from, so the screen can offer Undo with the version this result carries. */
+export type Previous = {
+  status?: string;
+  stageKey?: string | null;
+  lostReason?: string | null;
+  closedAt?: string | null;
+  dealValue?: number | null;
+  quality?: string;
+  dueAt?: string;
+  note?: string;
+};
+
+export type ActionResult = {
+  ok: boolean;
+  error: string;
+  notice?: string;
+  /** The lead's new version (leads.updated_at as text). */
+  version?: string;
+  /** The follow-up's new version (follow_ups.updated_at as text). */
+  followUpVersion?: string;
+  followUpId?: string;
+  /** How many due or overdue follow-ups the call outcome completed (approved rule: a logged call closes them). */
+  completedFollowUps?: number;
+  conflict?: Conflict;
+  previous?: Previous;
+  /** A lost claim, for someone allowed to see the lead: who owns it now. */
+  owner?: string;
+};
+
+const STATUSES = new Set(["new", "contacting", "interested", "proposal_sent", "won", "lost"]);
+const QUALITIES = new Set(["unrated", "hot", "warm", "cold"]);
+const CONTACTS = new Set(["no_answer", "spoke_to_prospect", "call_back_requested", "contact_other"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+// Version tokens are database timestamps as text, e.g. "2026-11-11 11:28:05.379322+00". Anything else is refused before it reaches SQL.
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}(:?\d{2})?)$/;
+const GENERIC = "That change could not be saved. Try again.";
+const STALE = "This page is out of date. Refresh and try again.";
+
+/**
+ * Invalidate the same paths as before (nothing is narrowed), but after the reply has gone out. Revalidating inside the
+ * action makes Next render the whole revalidated page into the action's response, so the saved/not saved answer waits
+ * for that render. Deferring it lets the answer arrive first; the client then calls router.refresh() (which also
+ * clears its segment cache) so every screen is fresh again.
+ */
+function revalidateAfterReply(path: string, type?: "layout" | "page") {
+  after(() => {
+    revalidatePath(path, type);
+  });
+}
+
+function text(formData: FormData, key: string, max = 2000): string {
+  return String(formData.get(key) ?? "").trim().slice(0, max);
+}
+
+function uuid(formData: FormData, key: string): string | null {
+  const value = text(formData, key, 80);
+  return UUID.test(value) ? value : null;
+}
+
+/** The record version the user saw. Null when it is missing or malformed. */
+function versionOf(formData: FormData, key = "version"): string | null {
+  const value = text(formData, key, 64);
+  return TIMESTAMP.test(value) ? value : null;
+}
+
+/** A database timestamp passed back by an Undo (kept as text so microseconds survive). */
+function timestampOf(formData: FormData, key: string): string | null {
+  const value = text(formData, key, 64);
+  return TIMESTAMP.test(value) ? value : null;
+}
+
+/** A follow-up time: either the IST "YYYY-MM-DDTHH:mm" the pickers send, or a stored timestamp an Undo sends back. */
+function dueOf(value: string): string | null {
+  if (!value) return null;
+  const local = istLocalToUtc(value);
+  if (local) return local;
+  return TIMESTAMP.test(value) ? value : null;
+}
+
+function describeValue(field: string, value: string): string {
+  if (field === "status") return statusLabel(value);
+  if (field === "quality") return qualityLabel(value);
+  if (field === "due_at") {
+    const shown = TIMESTAMP.test(value) ? formatIst(value.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00")) : "";
+    return shown && shown !== "—" ? shown : value;
+  }
+  if (field === "follow_up") return value === "completed" ? "Done" : value === "pending" ? "Pending" : value;
+  return value;
+}
+
+function conflictOf(error: CrmConflictError): Conflict {
+  return {
+    field: error.field,
+    current: describeValue(error.field, error.current),
+    attempted: describeValue(error.field, error.attempted),
+    version: error.version,
+    ...(error.summary ? { summary: error.summary } : {}),
+  };
+}
+
+function failure(error: unknown, fallback = GENERIC): ActionResult {
+  if (error instanceof CrmConflictError) {
+    const conflict = conflictOf(error);
+    return {
+      ok: false,
+      error: `${error.message} Now saved: ${conflict.current || "changed"}.${conflict.attempted ? ` You tried: ${conflict.attempted}.` : ""}`,
+      conflict,
+    };
+  }
+  if (error instanceof CrmWriteError) return { ok: false, error: error.message };
+  return { ok: false, error: fallback };
+}
+
+/** Signed-in check, then the action with the actor every ownership-checked write needs. */
+async function run(action: (actor: Actor) => Promise<Partial<ActionResult> | void>, options: { path?: string } = {}): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  try {
+    const extra = (await action(actorOf(profile))) ?? {};
+    if (options.path) revalidateAfterReply(options.path);
+    else revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", ...extra };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function signOut() {
+  const auth = crmAuth();
+  if (auth) await auth.api.signOut({ headers: await headers() }).catch(() => null);
+  redirect("/admin/login");
+}
+
+const CLAIM_ERROR: Record<string, string> = {
+  unavailable: "This enquiry is no longer available to claim.",
+  capacity: "You already have the most open leads allowed. Close or hand back one before claiming another.",
+  forbidden: "You can't claim enquiries. Ask a Founder.",
+};
+
+/**
+ * Remember that the signed-in person finished or skipped the guided tour. Writes only their own onboarding row; it changes no
+ * lead, access or permission. A failure is reported but never blocks the screen: at worst the tour is offered again.
+ */
+export async function saveTourStatus(status: "completed" | "dismissed"): Promise<ActionResult> {
+  if (status !== "completed" && status !== "dismissed") return { ok: false, error: "Not saved." };
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  try {
+    await saveTourRecord(profile.id, status, TOUR_VERSION);
+    return { ok: true, error: "" };
+  } catch {
+    return { ok: false, error: "Couldn’t remember that the tour was seen. It may show again next time." };
+  }
+}
+
+/** Atomic: exactly one of several people claiming the same enquiry gets it. Contact details are shown only after this succeeds. */
+export async function claimLead(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  if (!leadId) return { ok: false, error: CLAIM_ERROR.unavailable };
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  try {
+    const result = await claimLeadRecord(leadId, profile.id);
+    if (result.outcome === "unavailable") {
+      // Someone who may see the lead (a Founder, a permitted manager) is told who claimed it; they can still open it.
+      const owner = await visibleOwner(leadId, profile.id).catch(() => null);
+      if (owner && owner.id !== profile.id) {
+        revalidateAfterReply("/admin", "layout");
+        return { ok: false, error: `${owner.name} claimed this lead first. You can still open it.`, owner: owner.name };
+      }
+    }
+    if (result.outcome !== "claimed" && result.outcome !== "already_yours") return { ok: false, error: CLAIM_ERROR[result.outcome] ?? CLAIM_ERROR.unavailable };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", ...(result.version ? { version: result.version } : {}) };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+const ASSIGN_ERROR: Record<AssignOutcome, string> = {
+  assigned: "",
+  forbidden: "You can't reassign leads.",
+  not_found: "Lead not found.",
+  scope: "Only a Founder can move a Founder's lead or give a lead to a Founder.",
+  target: "Choose an active teammate.",
+  target_team: "Choose someone who works in this lead's team.",
+  unchanged: "Nothing changed: that person already owns this lead.",
+  conflict: STALE,
+  reason: "Choose a reason. For Other, write a short explanation.",
+  capacity: "That associate already has the most open leads allowed.",
+  request: "That request was already decided. Refresh and try again.",
+};
+
+/**
+ * Assign, reassign or release (empty userId) a lead. Needs team.assign; the database checks scope, capacity, the reason and
+ * the version the person saw, moves pending follow-ups and writes the audit record in one transaction. A requestId approves
+ * that pending request.
+ */
+export async function assignLead(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  const requested = text(formData, "userId", 80);
+  const userId = requested ? uuid(formData, "userId") : null;
+  if (!leadId || (requested && !userId)) return { ok: false, error: "Choose a teammate." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  const reason = text(formData, "reason", 40);
+  const note = text(formData, "reasonNote", 500);
+  const requestId = uuid(formData, "requestId");
+  if (reason && !reasonOk(reason, note)) return { ok: false, error: ASSIGN_ERROR.reason };
+  try {
+    const result = await assignLeadRecord({ leadId, actorId: profile.id, targetId: userId, reason, note, expectedVersion: version, requestId });
+    if (result.outcome !== "assigned") {
+      return { ok: false, error: ASSIGN_ERROR[result.outcome] ?? GENERIC, ...(result.outcome === "conflict" && result.version ? { version: result.version } : {}) };
+    }
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: userId ? "Owner changed." : "Lead released to unclaimed enquiries.", ...(result.version ? { version: result.version } : {}) };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** An owner asks a Founder or manager to move or release their lead. Associates cannot move leads themselves. */
+export async function requestOwnershipChangeAction(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  const kind = text(formData, "kind", 20);
+  const reason = text(formData, "reason", 40);
+  const note = text(formData, "reasonNote", 500);
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  if (kind !== "reassign" && kind !== "release") return { ok: false, error: "Choose what you're asking for." };
+  if (!reasonOk(reason, note)) return { ok: false, error: ASSIGN_ERROR.reason };
+  try {
+    const result = await requestOwnershipChange({ leadId, actorId: profile.id, kind, reason, note, suggestedOwner: uuid(formData, "suggestedOwner") });
+    if (result.outcome === "duplicate") return { ok: false, error: "There's already a pending request for this lead." };
+    if (result.outcome === "reason") return { ok: false, error: ASSIGN_ERROR.reason };
+    if (result.outcome !== "requested") return { ok: false, error: "Only the lead's owner can ask for this." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Request sent. A Founder or manager will decide." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function declineOwnershipRequestAction(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const requestId = uuid(formData, "requestId");
+  if (!requestId) return { ok: false, error: "That request was already decided." };
+  try {
+    const outcome = await declineOwnershipRequest(requestId, profile.id, text(formData, "note", 500));
+    if (outcome === "forbidden" || outcome === "scope") return { ok: false, error: "You can't decide this request." };
+    if (outcome !== "declined") return { ok: false, error: "That request was already decided." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Request declined." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function cancelOwnershipRequestAction(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const requestId = uuid(formData, "requestId");
+  if (!requestId) return { ok: false, error: "That request was already decided." };
+  try {
+    const outcome = await cancelOwnershipRequest(requestId, profile.id);
+    if (outcome !== "cancelled") return { ok: false, error: "That request was already decided." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Request withdrawn." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export type LookupResponse = {
+  ok: boolean;
+  error: string;
+  /** pool: an unclaimed enquiry (fields below); yours: your own lead; visible: a lead you can open; none: no unclaimed enquiry. */
+  outcome?: "pool" | "yours" | "visible" | "none";
+  leadId?: string;
+  reference?: string;
+  /** Programme or destination and intake, when the enquiry named them. */
+  programme?: string | null;
+  source?: string | null;
+  receivedAt?: string | null;
+};
+
+/** Incoming call: find an unclaimed enquiry by its complete number. Rate-limited; nothing identifying is returned before a claim. */
+export async function lookupIncomingCall(formData: FormData): Promise<LookupResponse> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const phone = normaliseLookupPhone(text(formData, "phone", 40));
+  if (!phone) return { ok: false, error: "Enter the caller's full number. Numbers outside India start with +." };
+  try {
+    const result = await phoneLookup(profile.id, phone);
+    if (result.outcome === "rate_limited") return { ok: false, error: "Too many lookups. Wait a few minutes and try again." };
+    if (result.outcome === "forbidden") return { ok: false, error: "You can't look up callers." };
+    if (result.outcome === "invalid") return { ok: false, error: "Enter the caller's full number. Numbers outside India start with +." };
+    if (result.outcome === "pool") {
+      return {
+        ok: true,
+        error: "",
+        outcome: "pool",
+        leadId: result.leadId ?? undefined,
+        reference: result.reference ?? undefined,
+        programme: result.programme,
+        source: result.utmSource ?? result.source,
+        receivedAt: result.completedAt ?? result.createdAt,
+      };
+    }
+    if (result.outcome === "yours" || result.outcome === "visible") return { ok: true, error: "", outcome: result.outcome, leadId: result.leadId ?? undefined, reference: result.reference ?? undefined };
+    return { ok: true, error: "", outcome: "none" };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function changeLeadStatus(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  // EduVert: a team stage may be given instead of a phase; its phase comes from the case's own team. Won and Lost stages
+  // still go through Close (payment, reason), so they are refused here.
+  const stageKey = stageKeyOf(formData);
+  let status = text(formData, "status", 40);
+  if (leadId && stageKey) {
+    const profile = await currentProfile();
+    if (!profile) return { ok: false, error: "Sign in again." };
+    let phase: string | null = null;
+    try {
+      phase = await stagePhaseRecord(leadId, stageKey, profile.id);
+    } catch {
+      return { ok: false, error: GENERIC };
+    }
+    if (!phase) return { ok: false, error: "Choose a stage." };
+    if (phase === "won" || phase === "lost") return { ok: false, error: "Use Close to mark this case enrolled or closed." };
+    status = phase;
+  }
+  if (!leadId || !STATUSES.has(status)) return { ok: false, error: "Choose a status." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  const dealRaw = text(formData, "dealValue", 20);
+  const dealValue = dealRaw ? Number(dealRaw) : null;
+  if (dealValue !== null && (!Number.isFinite(dealValue) || dealValue < 0)) {
+    return { ok: false, error: "Enter a deal value of zero or more." };
+  }
+  const closedDate = text(formData, "closedOn", 10);
+  return run(async (actor) => {
+    const result = await changeStatusRecord({
+      leadId,
+      actor,
+      status,
+      note: text(formData, "note"),
+      dealValue: status === "won" ? dealValue : null,
+      closedAt: closedDate ? istDateBound(closedDate) : null,
+      lostReason: status === "lost" ? text(formData, "lostReason", 500) : "",
+      expectedVersion: version,
+      stageKey,
+    });
+    return { version: result.version, previous: result.previous };
+  });
+}
+
+function stageKeyOf(formData: FormData): string | null {
+  const value = text(formData, "stage", 40);
+  return /^[a-z][a-z0-9_]{1,39}$/.test(value) ? value : null;
+}
+
+/**
+ * Undo of a stage change. Carries the version the original change returned plus the stage it replaced
+ * (status, lostReason, closedAt, dealValue), so a reopen can restore its reason and close date.
+ * A lead with a recorded payment is never moved back by an undo.
+ */
+export async function undoStatusChange(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const status = text(formData, "status", 40);
+  if (!leadId || !STATUSES.has(status)) return { ok: false, error: "Nothing to undo." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  const dealRaw = text(formData, "dealValue", 20);
+  const dealValue = dealRaw ? Number(dealRaw) : null;
+  if (dealValue !== null && (!Number.isFinite(dealValue) || dealValue < 0)) return { ok: false, error: "Nothing to undo." };
+  return run(async (actor) => {
+    const result = await changeStatusRecord({
+      leadId,
+      actor,
+      status,
+      note: UNDO_NOTE,
+      dealValue,
+      restoreDealValue: true,
+      closedAt: timestampOf(formData, "closedAt"),
+      lostReason: status === "lost" ? text(formData, "lostReason", 500) : "",
+      expectedVersion: version,
+      forbidPaid: true,
+      stageKey: stageKeyOf(formData),
+    });
+    return { version: result.version, notice: "Change undone." };
+  });
+}
+
+const QUALIFY_NOTICE: Record<string, string> = {
+  noop: "This lead is already qualified.",
+  restore: "Qualification restored.",
+  saved: "Lead qualified.",
+};
+
+const PAYMENT_ERROR: Record<string, string> = {
+  missing: "Lead not found.",
+  incomplete: "This enquiry is not complete yet.",
+  recorded: "Received revenue is already recorded for this lead.",
+  amount: "Enter the amount actually received, in rupees.",
+  reference: "Enter the payment reference.",
+  date: "The payment date cannot be in the future.",
+};
+
+export async function qualifyLead(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile || !canRecordCrmOutcome(profile)) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  try {
+    const result = await qualifyLeadRecord({ leadId, actor: actorOf(profile), note: text(formData, "note"), expectedVersion: version });
+    if (result.outcome === "missing") return { ok: false, error: "Lead not found." };
+    if (result.outcome === "incomplete") return { ok: false, error: "This enquiry is not complete yet." };
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: QUALIFY_NOTICE[result.outcome] ?? "Lead qualified.", ...(result.version ? { version: result.version } : {}) };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function clearQualification(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile || !canRecordCrmOutcome(profile)) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  try {
+    const result = await clearQualificationRecord({ leadId, actor: actorOf(profile), note: text(formData, "note"), expectedVersion: version });
+    revalidateAfterReply("/admin", "layout");
+    if (result.outcome === "missing") return { ok: false, error: "This lead is not currently qualified." };
+    return {
+      ok: true,
+      error: "",
+      notice: "Qualification cleared.",
+      ...(result.version ? { version: result.version } : {}),
+    };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+/** Records money received and marks the case Enrolled (won). */
+export async function recordReceivedPayment(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile || !canRecordCrmOutcome(profile)) return { ok: false, error: "Sign in again." };
+  const leadId = uuid(formData, "leadId");
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  const paidOn = text(formData, "paidOn", 10);
+  try {
+    const result = await recordPaymentRecord({
+      leadId,
+      actor: actorOf(profile),
+      expectedVersion: version,
+      amountRaw: text(formData, "amount", 20),
+      referenceRaw: text(formData, "reference", 80),
+      paidAt: paidOn ? istDateBound(paidOn) : null,
+    });
+    if (result.outcome !== "saved") {
+      return { ok: false, error: PAYMENT_ERROR[result.outcome] ?? GENERIC };
+    }
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: "Payment recorded. The case is now Enrolled.", ...(result.version ? { version: result.version } : {}) };
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function setLeadQuality(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const quality = text(formData, "quality", 20);
+  if (!leadId || !QUALITIES.has(quality)) return { ok: false, error: "Choose a lead quality." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  return run(async (actor) => {
+    const result = await setQualityRecord({ leadId, quality, actor, expectedVersion: version });
+    return { version: result.version, previous: { quality: result.previous } };
+  });
+}
+
+/** Undo of a quality change: the previous quality, with the version the change returned. */
+export async function undoQuality(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const quality = text(formData, "quality", 20);
+  if (!leadId || !QUALITIES.has(quality)) return { ok: false, error: "Nothing to undo." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  return run(async (actor) => {
+    const result = await setQualityRecord({ leadId, quality, actor, expectedVersion: version });
+    return { version: result.version, notice: "Change undone." };
+  });
+}
+
+export async function addNote(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const note = text(formData, "note");
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  if (!note) return { ok: false, error: "Write a note before saving." };
+  return run(async (actor) => {
+    await addNoteRecord(leadId, note, actor);
+  });
+}
+
+/**
+ * The unified outcome write ("Log call", "Save & next"): the result, an optional stage change and an optional
+ * follow-up are saved together or not at all. "No answer" must come with a follow-up time. A stage change
+ * carries `status` and the lead `version` the user saw.
+ */
+export async function logContact(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const kind = text(formData, "kind", 40);
+  if (!leadId || !CONTACTS.has(kind)) return { ok: false, error: "Choose a contact result." };
+  const due = text(formData, "dueAt", 20);
+  const dueAt = due ? istLocalToUtc(due) : null;
+  if (due && !dueAt) return { ok: false, error: "Choose a follow-up time." };
+  if (followUpRequired(kind) && !dueAt) return { ok: false, error: "No answer needs a follow-up time. Choose when to call again." };
+  const status = text(formData, "status", 40);
+  if (status && !STATUSES.has(status)) return { ok: false, error: "Choose a status." };
+  const version = status ? versionOf(formData) : null;
+  if (status && !version) return { ok: false, error: STALE };
+  const dealRaw = text(formData, "dealValue", 20);
+  const dealValue = dealRaw ? Number(dealRaw) : null;
+  if (dealValue !== null && (!Number.isFinite(dealValue) || dealValue < 0)) return { ok: false, error: "Enter a deal value of zero or more." };
+  const closedDate = text(formData, "closedOn", 10);
+  const requested = uuid(formData, "assignedTo");
+  // "Log & done" from Follow-ups: complete this follow-up in the same statement as the call.
+  const completeId = uuid(formData, "completeFollowUpId");
+  const completeVersion = versionOf(formData, "completeFollowUpVersion");
+  if (text(formData, "completeFollowUpId", 80) && !completeId) return { ok: false, error: "This follow-up is no longer pending." };
+  if (completeId && !completeVersion) return { ok: false, error: STALE };
+  return run(async (actor) => {
+    const result = await logContactRecord({
+      leadId,
+      actor,
+      kind,
+      note: text(formData, "note"),
+      dueAt,
+      followUpNote: text(formData, "followUpNote"),
+      // Only someone holding team.edit may give the follow-up to another person; the database ignores it otherwise.
+      assigneeId: requested,
+      status: status || null,
+      expectedVersion: version,
+      lostReason: status === "lost" ? text(formData, "lostReason", 500) : "",
+      dealValue: status === "won" ? dealValue : null,
+      closedAt: closedDate ? istDateBound(closedDate) : null,
+      completeFollowUp: completeId && completeVersion ? { id: completeId, version: completeVersion } : null,
+    });
+    return {
+      version: result.version,
+      ...(result.followUpId ? { followUpId: result.followUpId } : {}),
+      ...(result.followUpVersion ? { followUpVersion: result.followUpVersion } : {}),
+      ...(result.completedCount ? { completedFollowUps: result.completedCount } : {}),
+    };
+  });
+}
+
+export async function recordChannelOpen(leadId: string, channel: "phone" | "whatsapp") {
+  if (!UUID.test(leadId)) return;
+  const profile = await currentProfile();
+  if (!profile) return;
+  try {
+    await recordChannel(leadId, actorOf(profile), channel);
+  } catch {
+    return;
+  }
+}
+
+export async function scheduleFollowUp(formData: FormData): Promise<ActionResult> {
+  const leadId = uuid(formData, "leadId");
+  const dueAt = istLocalToUtc(text(formData, "dueAt", 20));
+  if (!leadId) return { ok: false, error: "Lead not found." };
+  if (!dueAt) return { ok: false, error: "Choose a follow-up time." };
+  const requested = uuid(formData, "assignedTo");
+  return run(async (actor) => {
+    // The lead's owner gets the follow-up (the actor, if nobody owns it yet). Only someone holding team.edit may choose someone else.
+    const result = await scheduleFollowUpRecord({ leadId, actor, assigneeId: requested, dueAt, note: text(formData, "note") });
+    return { followUpId: result.followUpId, followUpVersion: result.followUpVersion };
+  });
+}
+
+export async function completeFollowUp(formData: FormData): Promise<ActionResult> {
+  const followUpId = uuid(formData, "followUpId");
+  if (!followUpId) return { ok: false, error: "This follow-up is no longer pending." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  return run(async (actor) => {
+    const result = await completeFollowUpRecord({ followUpId, actor, expectedVersion: version });
+    return { followUpVersion: result.followUpVersion };
+  });
+}
+
+/** Undo of Done: a completed follow-up goes back to pending. */
+export async function reopenFollowUp(formData: FormData): Promise<ActionResult> {
+  const followUpId = uuid(formData, "followUpId");
+  if (!followUpId) return { ok: false, error: "Nothing to undo." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  return run(async (actor) => {
+    const result = await reopenFollowUpRecord({ followUpId, actor, expectedVersion: version });
+    return { followUpVersion: result.followUpVersion, notice: "Change undone." };
+  });
+}
+
+/**
+ * Moves a follow-up. The result carries the time and note it had; Undo calls this again with that time,
+ * `exactNote=1` and the version this call returned.
+ */
+export async function rescheduleFollowUp(formData: FormData): Promise<ActionResult> {
+  const followUpId = uuid(formData, "followUpId");
+  const dueAt = dueOf(text(formData, "dueAt", 64));
+  if (!followUpId || !dueAt) return { ok: false, error: "Choose a follow-up time." };
+  const version = versionOf(formData);
+  if (!version) return { ok: false, error: STALE };
+  const exactNote = text(formData, "exactNote", 1) === "1";
+  return run(async (actor) => {
+    const result = await rescheduleFollowUpRecord({ followUpId, dueAt, note: text(formData, "note"), exactNote, actor, expectedVersion: version });
+    return { followUpVersion: result.followUpVersion, previous: { dueAt: result.previous.dueAt, note: result.previous.note } };
+  });
+}
+
+/* Team & Permissions (Founders: admin.team, checked again by every database function) ---------------------- */
+
+const ADMIN_ERROR: Record<string, string> = {
+  forbidden: "Only a Founder can manage the team.",
+  self: "You can't change your own role, access or permissions. Ask the other Founder.",
+  not_found: "That person no longer exists.",
+  last_founder: "At least one active Founder must remain.",
+  locked: "That permission is fixed for this role and can't be changed.",
+  unknown: "Unknown permission.",
+  invalid: "Check the details and try again.",
+  email_in_use: "Someone in the CRM already uses that email. Reactivate them instead of inviting again.",
+  teams: "Choose at least one team.",
+  owns_leads: "They still own open leads in a team they would leave. Reassign those leads first.",
+};
+
+/** Team ids chosen in a form (checkboxes named "teams"); the database checks they exist. */
+function teamIds(formData: FormData): string[] {
+  return [...new Set(formData.getAll("teams").map(String).filter((id) => /^[a-z][a-z0-9_]{1,15}$/.test(id)))];
+}
+
+function adminResult(outcome: string, notice: string): ActionResult {
+  if (outcome === "saved" || outcome === "unchanged") {
+    revalidateAfterReply("/admin", "layout");
+    return { ok: true, error: "", notice: outcome === "unchanged" ? "Nothing changed." : notice };
+  }
+  return { ok: false, error: ADMIN_ERROR[outcome] ?? GENERIC };
+}
+
+export type InviteResult = ActionResult & { link?: string; email?: string };
+
+/** Creates a one-time invitation. The link is returned once, to the Founder who created it; only its hash is stored. */
+export async function inviteMember(_previous: InviteResult, formData: FormData): Promise<InviteResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const email = text(formData, "email", 200).toLowerCase();
+  const name = text(formData, "name", 80);
+  const role = text(formData, "role", 20);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: "Enter a valid email." };
+  if (name.length < 2) return { ok: false, error: "Enter the person's name." };
+  if (!isRole(role)) return { ok: false, error: "Choose a role." };
+  try {
+    const result = await createInvitation({ actorId: profile.id, email, name, role, teams: teamIds(formData) });
+    if (result.outcome !== "invited" || !result.token) return { ok: false, error: ADMIN_ERROR[result.outcome] ?? GENERIC };
+    revalidateAfterReply("/admin/settings/team");
+    return { ok: true, error: "", link: `/admin/invite/${result.token}`, email };
+  } catch {
+    return { ok: false, error: "That invitation could not be created." };
+  }
+}
+
+export async function revokeInvitation(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const id = uuid(formData, "invitationId");
+  if (!id) return { ok: false, error: "That invitation is no longer open." };
+  try {
+    const outcome = await revokeInvitationRecord(profile.id, id);
+    if (outcome === "revoked") {
+      revalidateAfterReply("/admin/settings/team");
+      return { ok: true, error: "", notice: "Invitation withdrawn. The link no longer works." };
+    }
+    return { ok: false, error: outcome === "forbidden" ? ADMIN_ERROR.forbidden : "That invitation is no longer open." };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** Role, display name or active state for one person. Deactivation signs the person out immediately. */
+export async function updateMember(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const userId = uuid(formData, "userId");
+  if (!userId) return { ok: false, error: ADMIN_ERROR.not_found };
+  const field = text(formData, "field", 20);
+  try {
+    if (field === "role") {
+      const role = text(formData, "role", 20);
+      if (!isRole(role)) return { ok: false, error: "Choose a role." };
+      return adminResult(await setMemberRole(profile.id, userId, role as Role), "Role changed. It applies from their next action.");
+    }
+    if (field === "name") return adminResult(await setMemberName(profile.id, userId, text(formData, "name", 80)), "Name changed.");
+    if (field === "teams") return adminResult(await setMemberTeams(profile.id, userId, teamIds(formData)), "Teams changed. It applies from their next action.");
+    if (field === "active") {
+      const active = text(formData, "active", 5) === "true";
+      // Deactivation deletes the person's sessions in the same transaction (trigger in 0011), so they are signed out at once;
+      // every request also reloads the profile and refuses an inactive one.
+      const outcome = await setMemberActive(profile.id, userId, active);
+      return adminResult(outcome, active ? "Access restored." : "Deactivated and signed out. Their history stays.");
+    }
+    return { ok: false, error: GENERIC };
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+/** A role default (scope=role) or one person's override (scope=user; value "role" removes the override). */
+export async function setPermission(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const key = text(formData, "key", 40);
+  if (!isPermissionKey(key)) return { ok: false, error: ADMIN_ERROR.unknown };
+  const value = text(formData, "value", 10);
+  const label = PERMISSIONS.find((permission) => permission.key === key)?.label ?? key;
+  try {
+    if (text(formData, "scope", 10) === "role") {
+      const role = text(formData, "role", 20);
+      if (!isRole(role) || (value !== "true" && value !== "false")) return { ok: false, error: ADMIN_ERROR.invalid };
+      return adminResult(await setRolePermission(profile.id, role, key, value === "true"), `${label}: role default updated.`);
+    }
+    const userId = uuid(formData, "userId");
+    if (!userId || !["true", "false", "role"].includes(value)) return { ok: false, error: ADMIN_ERROR.invalid };
+    return adminResult(await setUserPermission(profile.id, userId, key, value === "role" ? null : value === "true"), `${label}: updated for this person.`);
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export async function setAssociateCapacity(formData: FormData): Promise<ActionResult> {
+  const profile = await currentProfile();
+  if (!profile) return { ok: false, error: "Sign in again." };
+  const capacity = Number(text(formData, "capacity", 4));
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 500) return { ok: false, error: "Enter a whole number from 1 to 500." };
+  try {
+    return adminResult(await setCapacity(profile.id, capacity), `Associates can now hold up to ${capacity} open leads.`);
+  } catch {
+    return { ok: false, error: GENERIC };
+  }
+}
+
+export type AcceptResult = { ok: boolean; error: string };
+
+const ACCEPT_ERROR: Record<string, string> = {
+  invalid: "This invitation link isn't valid. Ask a Founder for a new one.",
+  expired: "This invitation has expired. Ask a Founder for a new one.",
+  revoked: "This invitation was withdrawn. Ask a Founder for a new one.",
+  used: "This invitation has already been used.",
+  email_mismatch: "You signed in with a different Google account from the one invited. Sign out and use the invited account.",
+  unverified: "Your Google account's email isn't verified, so it can't be linked.",
+  already_member: "This Google account already has a CRM account.",
+  email_in_use: "Someone in the CRM already uses that email. Ask a Founder.",
+};
+
+const INVITE_COOKIE = "crm_invite";
+
+/**
+ * Step 1 of joining: remembers the invitation (an HttpOnly cookie for 30 minutes, only sent to /admin/invite) so the token
+ * never travels through the Google sign-in redirect. Nothing is created yet.
+ */
+export async function beginInvitation(token: string): Promise<AcceptResult> {
+  const preview = await invitationPreview(token).catch(() => ({ state: "invalid" as const, role: null, name: null }));
+  if (preview.state !== "open") return { ok: false, error: ACCEPT_ERROR[preview.state] ?? ACCEPT_ERROR.invalid };
+  const jar = await cookies();
+  jar.set(INVITE_COOKIE, token, { httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax", path: "/admin/invite", maxAge: 30 * 60 });
+  return { ok: true, error: "" };
+}
+
+/** Step 2: links the signed-in, verified Google identity to the remembered invitation. The emails must match. */
+export async function acceptInvitation(): Promise<AcceptResult> {
+  const user = await sessionUser();
+  if (!user) return { ok: false, error: "Sign in with Google first." };
+  const jar = await cookies();
+  const token = jar.get(INVITE_COOKIE)?.value ?? "";
+  if (!token) return { ok: false, error: "Open your invitation link again." };
+  try {
+    const result = await acceptInvitationRecord({ token, userId: user.id, email: user.email, verified: user.emailVerified });
+    if (result.outcome === "accepted") {
+      jar.delete({ name: INVITE_COOKIE, path: "/admin/invite" });
+      revalidateAfterReply("/admin", "layout");
+      return { ok: true, error: "" };
+    }
+    if (result.outcome !== "email_mismatch") jar.delete({ name: INVITE_COOKIE, path: "/admin/invite" });
+    return { ok: false, error: ACCEPT_ERROR[result.outcome] ?? ACCEPT_ERROR.invalid };
+  } catch {
+    return { ok: false, error: "The invitation could not be accepted. Try again." };
+  }
+}
+
+/** Signs out a Google account that does not match the invitation, keeping the remembered invitation for the right account. */
+export async function signOutForInvitation() {
+  const auth = crmAuth();
+  if (auth) {
+    try {
+      await auth.api.signOut({ headers: await headers() });
+    } catch {
+      // Continue: the page offers sign-in again either way.
+    }
+  }
+  redirect("/admin/invite/accept");
+}
+
+/** EduVert: record what a counsellor found about a contact conflict. Nothing is merged. */
+export async function resolveContactConflict(formData: FormData): Promise<ActionResult> {
+  const conflictId = uuid(formData, "conflictId");
+  const decision = text(formData, "decision", 20);
+  if (!conflictId || (decision !== "same_person" && decision !== "different_people")) return { ok: false, error: "Choose what you found." };
+  return run(async (actor) => {
+    const outcome = await resolveConflictRecord({ conflictId, actor, decision, note: text(formData, "note", 500) });
+    if (outcome === "not_found") throw new CrmWriteError("Lead not found.");
+    if (outcome === "invalid") throw new CrmWriteError("Choose what you found.");
+    return { notice: outcome === "already" ? "Someone already reviewed this." : "Review recorded. Nothing was merged." };
+  });
+}

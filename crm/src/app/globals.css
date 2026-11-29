@@ -1,0 +1,1198 @@
+@import "tailwindcss";
+
+:root {
+  --scene: #f5f5f7;
+  --card: #ffffff;
+  --inset: #e7eefd;
+  --ink: #01081a;
+  --muted: #404040;
+  --clay: #0a5ceb;
+  --line: #e6e6ea;
+  --field: #f5f5f7;
+  --danger: #9f1239;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-display), ui-serif, georgia, serif;
+  /* CRM-only tokens. The public site does not use these. */
+  --subtle: #63636e;
+  --line-strong: #d4d4db;
+  --ok: #0b6b42;
+  --ok-soft: #e6f4ec;
+  --warn: #8a4f00;
+  --warn-soft: #fdf1dc;
+  --danger-soft: #fdecef;
+}
+
+@theme inline {
+  --color-scene: var(--scene);
+  --color-card: var(--card);
+  --color-inset: var(--inset);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-clay: var(--clay);
+  --color-line: var(--line);
+  --color-field: var(--field);
+  --color-danger: var(--danger);
+  --color-subtle: var(--subtle);
+  --color-line-strong: var(--line-strong);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-display), ui-serif, georgia, serif;
+  --font-hero: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* CRM-only colour names. Nothing on the public site uses these, so adding them changes nothing there. */
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-press: var(--ink-press);
+  --color-control: var(--control);
+  --color-rail: var(--rail);
+  --color-dot: var(--dot);
+  --color-selected: var(--selected);
+  --color-danger-line: var(--danger-line);
+  --color-wash: var(--bg-subtle);
+  --color-sidebar: var(--bg-sidebar);
+  --color-pressed: var(--bg-active);
+  --color-line-faint: var(--line-faint);
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-press: var(--brand-press);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-line: var(--brand-line);
+  --color-brand-ink: var(--brand-text);
+  --color-danger-fill: var(--danger-fill);
+  --color-danger-ink: var(--danger-ink);
+  --color-warn-line: var(--warn-line);
+  --color-wa: var(--wa);
+  --color-st-new: var(--st-new);
+  --color-st-contacting: var(--st-contacting);
+  --color-st-interested: var(--st-interested);
+  --color-st-proposal: var(--st-proposal);
+  --color-st-won: var(--st-won);
+  --color-st-lost: var(--st-lost);
+  --color-st-new-bg: var(--st-new-bg);
+  --color-st-contacting-bg: var(--st-contacting-bg);
+  --color-st-interested-bg: var(--st-interested-bg);
+  --color-st-proposal-bg: var(--st-proposal-bg);
+  --color-st-won-bg: var(--st-won-bg);
+  --color-st-lost-bg: var(--st-lost-bg);
+  --color-q-hot: var(--q-hot);
+  --color-q-warm: var(--q-warm);
+  --color-q-cold: var(--q-cold);
+  --color-q-hot-bg: var(--q-hot-bg);
+  --color-q-warm-bg: var(--q-warm-bg);
+  --color-q-cold-bg: var(--q-cold-bg);
+  --font-crm: var(--font-crm-face), ui-sans-serif, system-ui, sans-serif;
+}
+
+html {
+  scroll-behavior: smooth;
+  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  background: #f5f5f7;
+  color: var(--ink);
+  font-family: var(--font-sans);
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+/* Pixel gutters. Android font scaling must not change the page inset. */
+.px-page {
+  padding-left: max(20px, env(safe-area-inset-left));
+  padding-right: max(20px, env(safe-area-inset-right));
+}
+
+@media (min-width: 640px) {
+  .px-page {
+    padding-left: max(32px, env(safe-area-inset-left));
+    padding-right: max(32px, env(safe-area-inset-right));
+  }
+}
+
+@media (min-width: 1024px) {
+  .px-page {
+    padding-left: max(48px, env(safe-area-inset-left));
+    padding-right: max(48px, env(safe-area-inset-right));
+  }
+
+  .desktop-shell {
+    box-sizing: border-box;
+    width: min(100%, 80rem);
+    margin-inline: auto;
+    padding-left: max(48px, env(safe-area-inset-left));
+    padding-right: max(48px, env(safe-area-inset-right));
+  }
+}
+
+@media (min-width: 1280px) {
+  .px-page {
+    padding-left: max(64px, env(safe-area-inset-left));
+    padding-right: max(64px, env(safe-area-inset-right));
+  }
+
+  .desktop-shell {
+    padding-left: max(64px, env(safe-area-inset-left));
+    padding-right: max(64px, env(safe-area-inset-right));
+  }
+}
+
+@media (min-width: 1024px) {
+  .desktop-unpad {
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+.scene {
+  background: #f5f5f7;
+}
+
+::selection {
+  background: var(--clay);
+  color: white;
+}
+
+:focus-visible {
+  outline: 2px solid var(--clay);
+  outline-offset: 3px;
+}
+
+input,
+select,
+textarea {
+  scroll-margin-top: 6rem;
+}
+
+.stroke-word {
+  color: transparent;
+  -webkit-text-stroke: 0.03em var(--clay);
+  paint-order: stroke fill;
+}
+
+.display {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 0.9;
+  text-transform: uppercase;
+}
+
+.wordmark {
+  font-family: var(--font-serif);
+  font-weight: 500;
+  letter-spacing: 0.18em;
+}
+
+.eyebrow {
+  color: var(--clay);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.2em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+
+.accordion-panel[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  /* The public site keeps its blanket rule. The CRM (.crm) has its own reduced-motion variants below. */
+  body:not(:has(> .crm)) *,
+  body:not(:has(> .crm)) *::before,
+  body:not(:has(> .crm)) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* CRM ------------------------------------------------------------------------------------------- */
+
+.crm {
+  /* Source tokens (reference-led design). Scoped to .crm so the public site is unaffected. */
+  --bg: #ffffff;
+  --bg-subtle: #fcfcfc;
+  --bg-sidebar: #f8f8f8;
+  --bg-hover: #f4f4f4;
+  --bg-active: #ececec;
+  --line: #ebebeb;
+  --line-faint: #f1f1f1;
+  --line-strong: #d6d6d6;
+  --control: #8c8c8c;
+  --text: #1d1d1f;
+  --text-2: #5e5e5e;
+  --text-3: #6b6b6b;
+  --brand: #0048fd;
+  --brand-hover: #003cd6;
+  --brand-press: #0033b8;
+  --brand-tint: #eef3ff;
+  --brand-line: #c7d6fe;
+  --brand-text: #0039c9;
+  --focus: #0048fd;
+  --danger: #b42318;
+  --danger-fill: #c4291f;
+  --danger-tint: #fef3f2;
+  --danger-line: #fecdca;
+  --danger-ink: #912018;
+  --warn: #93580a;
+  --warn-tint: #fdf3e2;
+  --warn-line: #f5d9a8;
+  --ok: #17663a;
+  --ok-tint: #e3f4ea;
+  --wa: #0f7a43;
+  --st-new: #3d4b5c;
+  --st-new-bg: #eef1f5;
+  --st-contacting: #0b5f80;
+  --st-contacting-bg: #e4f3f9;
+  --st-interested: #5a3fc0;
+  --st-interested-bg: #f0ecfd;
+  --st-proposal: #8a2f7c;
+  --st-proposal-bg: #fbedf8;
+  --st-won: #17663a;
+  --st-won-bg: #e3f4ea;
+  --st-lost: #5e5e5e;
+  --st-lost-bg: #f1f1f1;
+  --q-hot: #c03a0c;
+  --q-hot-bg: #fdeee8;
+  --q-warm: #93580a;
+  --q-warm-bg: #fdf3e2;
+  --q-cold: #2f64a0;
+  --q-cold-bg: #e9f0f8;
+  --shadow-pop: 0 2px 4px rgb(0 0 0 / 0.08), 2px 4px 16px rgb(0 0 0 / 0.16);
+  --shadow-sheet: 0 -8px 24px rgb(0 0 0 / 0.12);
+  --backdrop: rgb(0 0 0 / 0.4);
+  --backdrop-light: rgb(0 0 0 / 0.04);
+
+  /* Legacy names already used across the CRM markup, remapped to the source tokens. */
+  --scene: var(--bg);
+  --card: var(--bg);
+  --ink: var(--text);
+  --ink-2: var(--text-2);
+  --ink-3: var(--text-3);
+  --muted: var(--text-2);
+  --subtle: var(--text-3);
+  --ink-press: var(--brand-press);
+  --rail: var(--bg-hover);
+  --field: var(--bg-hover);
+  --inset: var(--bg-hover);
+  --selected: var(--brand-tint);
+  --dot: var(--brand);
+  --clay: var(--brand);
+  --danger-soft: var(--danger-tint);
+  --warn-soft: var(--warn-tint);
+  --ok-soft: var(--ok-tint);
+
+  font-family: var(--font-crm);
+  -webkit-tap-highlight-color: rgb(0 0 0 / 0.06);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Overscroll on iOS shows white, not the landing-page grey. */
+body:has(> .crm) {
+  background: #ffffff;
+}
+
+.crm h1,
+.crm h2,
+.crm h3 {
+  text-wrap: balance;
+}
+
+.crm p {
+  text-wrap: pretty;
+}
+
+.crm ::selection {
+  background: var(--brand);
+  color: #ffffff;
+}
+
+.crm :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* The tour focuses its step heading so screen readers announce it. It isn't a control, so it gets no focus ring. */
+.crm .crm-tour h2[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+/* When the tour scrolls a control into view, keep its section heading in sight above it. */
+.crm [data-tour] {
+  scroll-margin-block: 72px 24px;
+}
+
+/* Each step's card settles in from where it already sits: a short fade and lift, no travel. */
+.crm-tour-card {
+  animation: crm-tour-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes crm-tour-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crm-tour-card {
+    animation: none;
+  }
+}
+
+.crm a,
+.crm button,
+.crm summary,
+.crm label,
+.crm select,
+.crm input,
+.crm textarea {
+  touch-action: manipulation;
+}
+
+/* Type roles. Inter only. Every role steps once at 1024px. Numbers always align: tabular figures. */
+@utility t-numeral {
+  font-size: 28px;
+  line-height: 32px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+@utility t-display {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  @media (width >= 64rem) {
+    font-size: 24px;
+    line-height: 32px;
+  }
+}
+
+@utility t-title {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  @media (width >= 64rem) {
+    font-size: 18px;
+    line-height: 24px;
+  }
+}
+
+@utility t-sheet {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+}
+
+@utility t-row {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  @media (width >= 64rem) {
+    font-size: 14px;
+  }
+}
+
+@utility t-body {
+  font-size: 15px;
+  line-height: 22px;
+  @media (width >= 64rem) {
+    font-size: 14px;
+    line-height: 20px;
+  }
+}
+
+@utility t-section {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+@utility t-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+@utility t-secondary {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+@utility t-meta {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+@utility t-chip {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+
+@utility t-caption {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 500;
+}
+
+/* Form controls: one frame, one chevron. The chevron is an inline SVG in the ink-3 colour. */
+.crm-select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b6b6b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
+  padding-right: 2.25rem;
+}
+
+.crm-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  border-color: var(--text);
+}
+
+.crm-input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.crm-sheet .crm-input {
+  min-height: 3rem;
+}
+
+@media (min-width: 1024px) {
+  .crm-sheet .crm-input {
+    min-height: 2.75rem;
+  }
+}
+
+/* Sheets and overlays. Elevation is allowed here and nowhere else. */
+.crm-sheet {
+  max-height: min(88dvh, 44rem);
+  box-shadow: var(--shadow-sheet);
+}
+
+@media (min-width: 640px) {
+  .crm-sheet {
+    box-shadow: var(--shadow-pop);
+  }
+}
+
+.crm-sheet[open] {
+  animation: crm-sheet-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.crm-sheet::backdrop {
+  background: var(--backdrop);
+}
+
+@keyframes crm-sheet-in {
+  from {
+    transform: translateY(16px);
+    opacity: 0;
+  }
+}
+
+@keyframes crm-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A confirmation is readable the instant it is committed: it slides 8px but never fades in. */
+.crm-toast {
+  animation: crm-toast-in 160ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes crm-toast-in {
+  from {
+    transform: translateY(8px);
+  }
+}
+
+/* Toasts sit above whichever fixed bar is on screen. */
+.crm-toast-region {
+  bottom: calc(3.5rem + 0.5rem + env(safe-area-inset-bottom));
+}
+
+html[data-lead-bar] .crm-toast-region {
+  bottom: calc(4rem + 0.5rem + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 1024px) {
+  .crm-toast-region,
+  html[data-lead-bar] .crm-toast-region {
+    bottom: 1.5rem;
+  }
+}
+
+/* Loading: one shimmer on the container, never one per bar. */
+.crm-skeleton {
+  animation: crm-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes crm-shimmer {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.crm-pending-bar {
+  animation: crm-shimmer 900ms ease-in-out infinite;
+}
+
+.crm-pending {
+  position: relative;
+}
+
+.crm-pending::after {
+  content: "";
+  position: absolute;
+  inset: auto 20% 0 20%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--text-3);
+  animation: crm-shimmer 900ms ease-in-out infinite;
+}
+
+.crm-scroll-x {
+  scrollbar-width: none;
+}
+
+.crm-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+/* A scrolling row of tokens fades at the trailing edge so the cut-off reads as "more". Up to 1023px; wider screens wrap. */
+@media (max-width: 1023px) {
+  .crm-fade-x {
+    padding-right: 2rem;
+    mask-image: linear-gradient(to right, black calc(100% - 2rem), transparent);
+  }
+}
+
+/* Reduced motion: no movement, state changes stay visible. */
+@media (prefers-reduced-motion: reduce) {
+  .crm .crm-sheet[open],
+  .crm .crm-toast {
+    animation: crm-fade-in 1ms linear;
+  }
+
+  .crm .crm-skeleton,
+  .crm .crm-pending-bar,
+  .crm .crm-pending::after {
+    animation: none;
+  }
+
+  .crm .animate-spin {
+    animation: none;
+    border-top-color: currentColor;
+  }
+
+  .crm * {
+    scroll-behavior: auto;
+    transition-duration: 1ms;
+  }
+}
+
+/* The lead page has its own fixed action bar. While that page is on screen the tab bar steps aside. The flag is set by
+   <LeadBarFlag /> from an effect, not by :has(), because Next keeps hidden routes (and their bars) in the DOM. */
+html[data-lead-bar] .crm-bottom-nav {
+  display: none;
+}
+
+/* Keep focused or scrolled-to controls clear of the CRM's fixed bars on phones (WCAG 2.4.11). */
+@media (max-width: 1023px) {
+  html:has(.crm-sticky-top) {
+    scroll-padding-top: 4.5rem;
+  }
+
+  html:has(.crm-bottom-nav) {
+    scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  }
+
+  html[data-lead-bar] {
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Choices -------------------------------------------------------------------------------------------- */
+
+/* Cells variant (sheets). Selected state is drawn from input:checked + span. */
+.crm-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .crm-choice:hover {
+    background: var(--bg-hover);
+  }
+}
+
+input:checked + .crm-choice {
+  border-color: var(--c);
+  box-shadow: inset 0 0 0 1px var(--c);
+  background: var(--cb);
+  color: var(--c);
+  font-weight: 600;
+}
+
+input:disabled + .crm-choice {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+input:focus-visible + .crm-choice,
+input:focus-visible + .crm-seg-cell {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  z-index: 2;
+}
+
+.crm-slot {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  place-items: center;
+}
+
+.crm-slot-check {
+  display: none;
+}
+
+input:checked + .crm-choice .crm-slot-check,
+input:checked + .crm-seg-cell .crm-slot-check {
+  display: block;
+}
+
+input:checked + .crm-choice .crm-slot-glyph,
+input:checked + .crm-seg-cell .crm-slot-glyph {
+  display: none;
+}
+
+.crm-slot-glyph {
+  display: grid;
+  place-items: center;
+  color: var(--text-2);
+}
+
+/* Property variant: Sales Stage and Quality. One 2x2 group with a single boundary; no opacity at any time. */
+.crm-seg-field {
+  display: block;
+}
+
+.crm-seg-lab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.crm-seg-lab > svg {
+  display: none;
+  color: var(--text-3);
+}
+
+.crm-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+@media (min-width: 640px) and (max-width: 1023px) {
+  .crm-seg {
+    max-width: 480px;
+  }
+}
+
+.crm-seg-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .crm-seg-cell:hover {
+    background: var(--bg-hover);
+  }
+}
+
+/* Busy (a save is pending): inactive text steps to --text-2, nothing fades, the selected cell is unchanged. */
+fieldset:disabled input:not(:checked) + .crm-seg-cell {
+  color: var(--text-2);
+}
+
+.crm-seg-cell:active {
+  background: var(--bg-active);
+}
+
+input:disabled + .crm-seg-cell {
+  cursor: progress;
+}
+
+.crm-seg > label:nth-child(odd) > .crm-seg-cell {
+  border-right: 1px solid var(--line-strong);
+}
+
+.crm-seg > label:nth-child(-n + 2) > .crm-seg-cell {
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.crm-seg > label:nth-child(1) > .crm-seg-cell {
+  border-top-left-radius: 5px;
+}
+
+.crm-seg > label:nth-child(2) > .crm-seg-cell {
+  border-top-right-radius: 5px;
+}
+
+.crm-seg > label:nth-child(3) > .crm-seg-cell {
+  border-bottom-left-radius: 5px;
+}
+
+.crm-seg > label:nth-child(4) > .crm-seg-cell {
+  border-bottom-right-radius: 5px;
+}
+
+input:checked + .crm-seg-cell {
+  background: var(--cb);
+  color: var(--c);
+  font-weight: 600;
+  z-index: 1;
+}
+
+/* The selected ring is 2px of hue straddling the cell edge, so it covers the group border instead of leaving a grey sliver. */
+input:checked + .crm-seg-cell::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 2px solid var(--c);
+  border-radius: 0;
+  pointer-events: none;
+}
+
+.crm-seg > label:nth-child(1) > input:checked + .crm-seg-cell::after {
+  border-top-left-radius: 6px;
+}
+
+.crm-seg > label:nth-child(2) > input:checked + .crm-seg-cell::after {
+  border-top-right-radius: 6px;
+}
+
+.crm-seg > label:nth-child(3) > input:checked + .crm-seg-cell::after {
+  border-bottom-left-radius: 6px;
+}
+
+.crm-seg > label:nth-child(4) > input:checked + .crm-seg-cell::after {
+  border-bottom-right-radius: 6px;
+}
+
+/* A wide Sales block (container, not viewport): label column plus one-row tracks. Below this width every group keeps the 2x2. */
+@container sales (min-width: 624px) {
+  .crm-seg-field {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: center;
+    padding: 6px 0;
+  }
+
+  .crm-seg-lab {
+    margin-bottom: 0;
+    font-weight: 400;
+  }
+
+  .crm-seg-lab > svg {
+    display: block;
+  }
+
+  .crm-seg {
+    display: inline-flex;
+    width: max-content;
+    max-width: none;
+  }
+
+  .crm-seg > label:nth-child(n) > .crm-seg-cell {
+    padding: 0 14px;
+    font-size: 14px;
+    border-width: 0;
+    border-radius: 0;
+  }
+
+  .crm-seg > label:nth-child(n) + label > .crm-seg-cell {
+    border-left: 1px solid var(--line-strong);
+  }
+
+  .crm-seg > label:nth-child(n):has(input:checked) + label > .crm-seg-cell {
+    border-left-color: transparent;
+  }
+
+  .crm-seg > label:first-child > .crm-seg-cell {
+    border-radius: 5px 0 0 5px;
+  }
+
+  .crm-seg > label:last-child > .crm-seg-cell {
+    border-radius: 0 5px 5px 0;
+  }
+
+  .crm-seg > label:nth-child(n) > input:checked + .crm-seg-cell::after {
+    border-radius: 0;
+  }
+
+  .crm-seg > label:first-child > input:checked + .crm-seg-cell::after {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .crm-seg > label:last-child > input:checked + .crm-seg-cell::after {
+    border-radius: 0 6px 6px 0;
+  }
+}
+
+/* Notices inside sheets and forms. */
+.crm-notice {
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  padding: 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-2);
+}
+
+.crm-notice b,
+.crm-notice strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+ul.crm-notice {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+}
+
+/* Toasts: 640 to 1023 keep to the 608px column. */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .crm-toast-region {
+    left: 50%;
+    right: auto;
+    width: min(608px, calc(100% - 2rem));
+    transform: translateX(-50%);
+  }
+}
+
+/* Leads table (>=1024) -------------------------------------------------------------------------- */
+.crm-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 36px;
+  padding: 0 12px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.crm-table th + th,
+.crm-table td + td {
+  border-left: 1px solid var(--line-faint);
+}
+
+.crm-table td {
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crm-table td.acts {
+  padding: 0 4px;
+  overflow: visible;
+}
+
+@media (hover: hover) {
+  .crm-table tbody tr:hover td {
+    background: var(--bg-hover);
+  }
+}
+
+/* Lead page ------------------------------------------------------------------------------------- */
+
+/* Desktop columns: the last section in each column has no hairline. */
+@media (min-width: 1024px) {
+  .crm-col > .crm-sec:last-child,
+  .crm-col > :last-child > .crm-sec:only-child {
+    border-bottom-width: 0;
+  }
+}
+
+/* Activity rail */
+.crm-tl > li {
+  position: relative;
+}
+
+.crm-tl > li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 28px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--line);
+}
+
+/* Sales property rows. Label above on phones and in a narrow container; label column once the Sales container is wide. */
+.crm-sales {
+  container: sales / inline-size;
+}
+
+.crm-prow {
+  min-width: 0;
+}
+
+.crm-prow-lab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.crm-prow-ic {
+  display: none;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.crm-prow-sub {
+  margin-top: 6px;
+}
+
+.crm-prow-conflict {
+  margin: -4px 0 4px;
+}
+
+@container sales (min-width: 624px) {
+  .crm-prow {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: center;
+    padding: 4px 0;
+  }
+
+  .crm-prow-lab {
+    margin-bottom: 0;
+    font-weight: 400;
+  }
+
+  .crm-prow-ic {
+    display: block;
+  }
+
+  .crm-prow-sub {
+    grid-column: 2;
+    margin-top: 0;
+  }
+
+  .crm-prow-act,
+  .crm-prow-conflict {
+    padding-left: 152px;
+  }
+}
+
+/* Qualification and payment rows */
+.crm-qrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "lab btn"
+    "val btn"
+    "sub sub";
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: center;
+}
+
+.crm-qrow-lab {
+  grid-area: lab;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.crm-qrow-val {
+  grid-area: val;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.crm-qrow-btn {
+  grid-area: btn;
+  align-self: center;
+}
+
+.crm-qrow-sub {
+  grid-area: sub;
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
+@container sales (min-width: 624px) {
+  .crm-qrow {
+    grid-template-columns: 140px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "lab val btn"
+      ". sub sub";
+  }
+
+  .crm-qrow-lab {
+    font-weight: 400;
+  }
+
+  .crm-qrow-val {
+    font-size: 14px;
+  }
+
+  .crm-qrow .crm-prow-ic {
+    display: block;
+  }
+
+  /* The button does not set the row height, so the sub-line stays close to its value. */
+  .crm-qrow-btn {
+    align-self: start;
+    margin-block: -12px;
+  }
+}
+
+/* Desktop Filters panel: anchored under its button (positioning only; still a modal dialog). Falls back to the centred dialog. */
+@media (min-width: 1024px) {
+  .crm-sheet-anchored::backdrop {
+    background: var(--backdrop-light);
+  }
+
+  @supports (anchor-name: --a) {
+    .crm-filters-anchor {
+      anchor-name: --crm-filters;
+    }
+
+    .crm-sheet-anchored {
+      position-anchor: --crm-filters;
+      inset: auto;
+      top: anchor(bottom);
+      right: anchor(right);
+      margin: 4px 0 0;
+      width: 420px;
+      border: 1px solid var(--line-strong);
+      border-radius: 8px;
+    }
+  }
+}
+
+/*
+ * EduVert: a team pipeline can have more than four open stages. Those groups stay a grid (two columns, three in a wide
+ * Sales block) with 1px gaps drawing the inner lines, instead of the 2x2 / single-track rules above.
+ */
+.crm-seg.crm-seg-many {
+  display: grid;
+  width: auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  background: var(--line-strong);
+}
+
+.crm-seg.crm-seg-many > label > .crm-seg-cell {
+  border: 0;
+  border-radius: 0;
+}
+
+.crm-seg.crm-seg-many > label > input:not(:checked) + .crm-seg-cell {
+  background: var(--bg);
+}
+
+.crm-seg.crm-seg-many > label > input:checked + .crm-seg-cell::after {
+  border-radius: 0;
+}
+
+@container sales (min-width: 624px) {
+  .crm-seg.crm-seg-many {
+    width: auto;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .crm-seg.crm-seg-many > label:nth-child(n) > .crm-seg-cell {
+    border-left: 0;
+  }
+}

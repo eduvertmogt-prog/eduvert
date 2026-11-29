@@ -1,0 +1,26 @@
+# Dependencies and builds
+node_modules/
+.next/
+out/
+build/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+.dev.vars
+*.pem
+
+# Local databases and tools
+.local-db/
+.tools/
+
+# OS and editors
+.DS_Store
+.vscode/
+.idea/
+*.log
