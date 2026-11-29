@@ -18,7 +18,7 @@ export function AdminShell({ profile, children, base, todayBadge, workspace, wor
       <div className="min-h-dvh bg-sidebar lg:bg-card lg:grid lg:grid-cols-[14rem_minmax(0,1fr)]">
         <aside className="crm-rail hidden border-r border-line bg-sidebar text-ink lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col">
           <div className="flex h-16 shrink-0 items-center px-5">
-            <Image src="/logo.png" alt="EduVert Admissions CRM" width={1080} height={316} className="h-auto w-[112px]" priority />
+            <Image src="/logo.png" alt="EduVert CRM" width={1080} height={316} className="h-auto w-[112px]" priority />
           </div>
           {workspace ? <div className="shrink-0 border-b border-line pb-1">{workspace}</div> : null}
           <nav className="grid gap-0.5 p-2" aria-label="CRM">

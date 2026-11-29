@@ -10,7 +10,8 @@ import { GuidedTour } from "@/components/admin/guided-tour";
 import { TOUR_VERSION, tourSteps } from "@/lib/crm/tour";
 import { associateCapacity, tourRecord } from "@/lib/db/onboarding";
 import { unhandledCounts, CURRENT_WORKSPACE } from "@/lib/crm/data";
-import { WORKSPACE_NAME, WorkspaceSwitcher } from "@/components/admin/workspace-switcher";
+import { WorkspaceSwitcher } from "@/components/admin/workspace-switcher";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 import { workspaceNotices } from "@/lib/db/held";
 import { formatIst } from "@/lib/crm/time";
 

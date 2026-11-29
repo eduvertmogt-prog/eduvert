@@ -8,7 +8,7 @@ import { pipelineReport, CURRENT_WORKSPACE } from "@/lib/crm/data";
 import { formatInr } from "@/lib/crm/labels";
 import { qualificationRate } from "@/lib/crm/payment";
 import { CHANNELS } from "@/lib/crm/programmes";
-import { WORKSPACE_NAME } from "@/components/admin/workspace-switcher";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 
 type SearchParams = Promise<{ scope?: string }>;
 

@@ -6,7 +6,8 @@ import { Check, ChevronsUpDown } from "lucide-react";
 import { useToast } from "@/components/admin/toast";
 import { switchWorkspace } from "@/lib/crm/actions";
 
-export const WORKSPACE_NAME: Record<string, string> = { dm: "Digital Marketing", sa: "Study Abroad" };
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
+export { WORKSPACE_NAME };
 /** Each workspace's mark: a colour and initials, so the current one is recognisable at a glance. */
 const MARK: Record<string, { initials: string; className: string }> = {
   dm: { initials: "DM", className: "bg-[#1d4ed8] text-white" },

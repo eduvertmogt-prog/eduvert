@@ -3,7 +3,7 @@ import { connection } from "next/server";
 import { Inbox } from "lucide-react";
 import { HeldList } from "@/components/admin/held-list";
 import { EmptyState, Page, PageHeader, SectionLabel, SkeletonLines } from "@/components/admin/ui";
-import { WORKSPACE_NAME } from "@/components/admin/workspace-switcher";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 import { requireProfile } from "@/lib/crm/auth";
 import { heldEnquiries } from "@/lib/db/held";
 
