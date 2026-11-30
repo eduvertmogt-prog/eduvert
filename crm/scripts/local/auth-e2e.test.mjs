@@ -11,7 +11,8 @@ import pg from "pg";
 import { hashPassword } from "better-auth/crypto";
 
 const CRM = process.env.CRM_URL ?? "http://localhost:3100";
-const db = new pg.Client({ connectionString: process.env.CRM_DB ?? "postgresql://eduvert:eduvert@127.0.0.1:54330/eduvert_crm_dev" });
+// A pool, not a single connection: a hosted database closes idle connections during the paced waits, and the pool reconnects.
+const db = new pg.Pool({ connectionString: process.env.CRM_DB ?? "postgresql://eduvert:eduvert@127.0.0.1:54330/eduvert_crm_dev", max: 2, idleTimeoutMillis: 30_000 });
 const RUN = `ae${Date.now().toString(36)}`;
 const local = new URL(CRM).hostname === "localhost";
 let ipCounter = 10;
@@ -53,7 +54,7 @@ async function member(label, password, team = "sa") {
 }
 
 describe("invite-only email and password sign-in", () => {
-  before(() => db.connect());
+  before(() => db.query("select 1"));
   beforeEach(() => pause(61_000));
   after(() => db.end());
 
