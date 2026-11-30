@@ -13,6 +13,9 @@ export default defineConfig({
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-11-03",
     compatibilityFlags: ["nodejs_compat"],
+    // Workers Logs: every request's CPU time and outcome (including CPU-limit errors), kept by Cloudflare for a few days.
+    // Logs carry no request bodies; the CRM never logs personal data.
+    observability: { enabled: true, headSamplingRate: 1 },
     // Checking a password takes about 100 ms of CPU (scrypt): this Worker needs the Workers Paid plan (default 30 s limit).
     assets: {
       htmlHandling: "none",
