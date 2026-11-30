@@ -43,3 +43,10 @@ next-env.d.ts
 
 # EduVert local development
 /.local-db/
+
+# Cloudflare local secrets and build output
+.dev.vars
+.dev.vars.*
+.cloudflare/
+dist/
+.vinext/

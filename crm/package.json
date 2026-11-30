@@ -2,6 +2,7 @@
   "name": "eduvert-crm",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -9,7 +10,10 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "node --import ./scripts/test-alias.mjs --test --test-concurrency=1 \"src/**/*.test.ts\"",
-    "dev:local": "next dev -H 127.0.0.1 -p 3100"
+    "dev:local": "next dev -H 127.0.0.1 -p 3100",
+    "build:worker": "vite build",
+    "dev:worker": "vite dev --host 127.0.0.1 --port 3200",
+    "deploy:staging": "CF_ENV=staging vinext-cloudflare deploy"
   },
   "dependencies": {
     "@neon/config": "^1.9.3",
@@ -19,19 +23,27 @@
     "lucide-react": "^1.57.0",
     "next": "16.4.6",
     "pg": "^8.23.1",
-    "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-beta.v.10",
     "@tailwindcss/turbopack": "^4",
+    "@tailwindcss/vite": "4.3.3",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vinext/cloudflare": "1.3.2",
+    "@vitejs/plugin-react": "6.2.1",
+    "@vitejs/plugin-rsc": "0.5.38",
+    "cf": "1.0.0-beta.27",
     "embedded-postgres": "^17.12.0-beta.19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vinext": "1.4.6",
+    "vite": "8.3.0"
   }
 }
