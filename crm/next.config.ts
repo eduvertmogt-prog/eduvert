@@ -2,8 +2,8 @@ import type { NextConfig } from "next";
 import path from "node:path";
 
 const nextConfig: NextConfig = {
-  cacheComponents: true,
-  partialPrefetching: true,
+  // Cache Components are off: every CRM screen is per-person and loaded fresh, and on Cloudflare (vinext) they would
+  // need a shared page cache. Nothing in the CRM uses "use cache".
   experimental: {
     // Revisiting a CRM screen within 30s reuses the rendered page instead of waiting on the server.
     // Every CRM mutation calls revalidatePath, which clears this client cache at once, so a user never
