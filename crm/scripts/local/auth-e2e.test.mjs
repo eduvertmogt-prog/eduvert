@@ -6,7 +6,7 @@
 // Against staging: CRM_URL=https://<staging host> CRM_DB=<staging database URL> (fictional data only).
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import { hashPassword } from "better-auth/crypto";
 
@@ -18,6 +18,10 @@ let ipCounter = 10;
 // Locally each test uses its own "client address" so the per-IP limits of one test don't spill into the next. On staging
 // the address is Cloudflare's view of this machine and cannot be chosen.
 const ip = () => (local ? { "x-forwarded-for": `198.51.100.${(ipCounter += 1)}` } : {});
+// Against a deployed Worker every request comes from this one machine, and the per-connection limits are real (they are
+// not bypassed for tests). So each check waits for the one-minute sign-in window, and the reset-request check waits for
+// the ten-minute reset window that earlier checks used.
+const pause = (ms) => (local ? Promise.resolve() : new Promise((resolve) => setTimeout(resolve, ms)));
 
 async function api(path, body, { cookie = "", headers = {} } = {}) {
   const response = await fetch(`${CRM}/api/auth/${path}`, {
@@ -50,6 +54,7 @@ async function member(label, password, team = "sa") {
 
 describe("invite-only email and password sign-in", () => {
   before(() => db.connect());
+  beforeEach(() => pause(61_000));
   after(() => db.end());
 
   test("public sign-up and social sign-in are closed", async () => {
@@ -121,7 +126,8 @@ describe("invite-only email and password sign-in", () => {
     assert.equal((await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() })).status, 200, "the password is unchanged");
   });
 
-  test("reset requests: the same answer for unknown addresses, and at most three emails an hour per address", async () => {
+  test("reset requests: the same answer for unknown addresses, and at most three emails an hour per address", { timeout: 900_000 }, async () => {
+    await pause(540_000);
     const nobody = `ghost-${RUN}@example.com`;
     const answer = await api("request-password-reset", { email: nobody, redirectTo: "/admin/reset-password" }, { headers: ip() });
     assert.equal(answer.status, 200);
