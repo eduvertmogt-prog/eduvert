@@ -47,7 +47,7 @@ export async function sendMail(mail: Mail, options: { env?: Record<string, strin
       body: JSON.stringify({
         from: env.EMAIL_FROM?.trim(),
         to: [mail.to],
-        ...(env.EMAIL_REPLY_TO?.trim() ? { reply_to: env.EMAIL_REPLY_TO.trim() } : {}),
+        ...(/^[^@\s]+@[^@\s]+$/.test(env.EMAIL_REPLY_TO?.trim() ?? "") ? { reply_to: env.EMAIL_REPLY_TO?.trim() } : {}),
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
