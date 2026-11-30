@@ -82,7 +82,8 @@ async function hold(site: string, submissionId: string, raw: unknown, field: str
 
 /** What a manager is told about each problem. */
 const PROBLEM: Record<string, string> = {
-  "contact.phone": "The phone number is not valid (and there is no valid email).",
+  "contact.phone": "The phone number is not valid.",
+  "contact.phone_or_email": "There is no phone number or email address.",
   "contact.email": "The email address is not valid.",
   "contact.name": "The name is missing or too long.",
   "contact phone": "The phone number is not valid.",

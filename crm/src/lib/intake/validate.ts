@@ -52,7 +52,7 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
   const emailRaw = str(contact.email);
   const email = emailRaw ? normaliseEmail(emailRaw) : null;
   if (emailRaw && !email) return { ok: false, field: "contact.email" };
-  if (!phone && !email) return { ok: false, field: "contact.phone" };
+  if (!phone && !email) return { ok: false, field: "contact.phone_or_email" };
 
   let student: SubmissionInput["student"] = null;
   if (body.student != null) {
