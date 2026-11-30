@@ -74,7 +74,13 @@ function authPool(url: string): Pool | PgPool {
   if (isLocalDatabaseUrl(url)) return new PgPool({ connectionString: url, max: 5 });
   if (!globalThis.WebSocket) throw new Error("WebSocket is required for the database pool");
   neonConfig.webSocketConstructor = globalThis.WebSocket;
-  return new Pool({ connectionString: url, max: 5 });
+  // In a Worker the pool belongs to one request: close idle connections after a second (the default is 10 s), so the
+  // Worker does not stay alive holding a database connection long after the reply has gone.
+  return new Pool({ connectionString: url, max: 5, ...(runningInWorker() ? { idleTimeoutMillis: 1_000 } : {}) });
+}
+
+function runningInWorker(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 }
 
 function createAuth(env: AuthEnv, url: string) {
@@ -208,7 +214,7 @@ type Auth = ReturnType<typeof createAuth>;
 let cached: { key: string; auth: Auth } | null = null;
 
 /** True inside a Cloudflare Worker, where a database connection cannot be shared between requests. */
-const inWorker = typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+const inWorker = runningInWorker();
 
 export function crmAuth(): Auth | null {
   const env = authEnv();
