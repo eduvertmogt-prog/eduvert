@@ -80,7 +80,7 @@ describe("signatures (no database)", () => {
     assert.deepEqual(validateSubmission({ ...body("sa"), attribution: { utm_source: "x".repeat(501) } }, "sa"), { ok: false, field: "attribution.utm_source", hold: true });
     const emailOnly = validateSubmission({ ...body("sa"), contact: { name: "A", email: "a@example.test" } }, "sa");
     assert.ok(emailOnly.ok && emailOnly.value.contact.phone === null, "a valid email alone is enough");
-    assert.deepEqual(validateSubmission({ ...body("sa"), contact: { name: "A" } }, "sa"), { ok: false, field: "contact.phone", hold: true });
+    assert.deepEqual(validateSubmission({ ...body("sa"), contact: { name: "A" } }, "sa"), { ok: false, field: "contact.phone_or_email", hold: true });
   });
 });
 
