@@ -42,8 +42,15 @@ export function crmConfigured(): boolean {
   return databaseUrl() !== null && authEnv() !== null;
 }
 
-/** A per-process marker: only the CRM's own server code can mark a reset request as sent by an admin. */
-export const ADMIN_RESET_MARKER = crypto.randomUUID();
+/**
+ * A per-instance marker: only the CRM's own server code can mark a reset request as sent by an admin. Created on first
+ * use, because a Cloudflare Worker may not generate random values while its code is loading.
+ */
+let resetMarker = "";
+export function adminResetMarker(): string {
+  if (!resetMarker) resetMarker = crypto.randomUUID();
+  return resetMarker;
+}
 
 /** Throttle key for an email address: a SHA-256 of it, so the table never holds the address. */
 export async function throttleKey(kind: "signin" | "reset", email: unknown): Promise<string> {
@@ -114,7 +121,7 @@ function createAuth(env: AuthEnv, url: string) {
         // Only an active member gets a link. The answer to the browser is the same either way.
         const { rows } = await sql(`select p.name from profiles p where p.id = $1::uuid and p.is_active`, [user.id]);
         if (!rows.length) return;
-        const byAdmin = request?.headers.get("x-eduvert-admin-reset") === ADMIN_RESET_MARKER;
+        const byAdmin = request?.headers.get("x-eduvert-admin-reset") === adminResetMarker();
         const sent = await sendMail(passwordResetMail({
           to: user.email,
           name: String(rows[0].name ?? ""),

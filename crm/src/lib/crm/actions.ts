@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { ADMIN_RESET_MARKER, authEnv, crmAuth } from "@/lib/auth/server";
+import { adminResetMarker, authEnv, crmAuth } from "@/lib/auth/server";
 import { hashPassword } from "better-auth/crypto";
 import { passwordProblem } from "@/lib/auth/password";
 import { invitationMail, sendMail } from "@/lib/email/mail";
@@ -793,7 +793,7 @@ export async function sendPasswordReset(formData: FormData): Promise<ActionResul
     if (!target.email) return { ok: false, error: "Only an active member can be sent a reset link. Restore their access first." };
     await auth.api.requestPasswordReset({
       body: { email: target.email, redirectTo: "/admin/reset-password" },
-      headers: new Headers({ "x-eduvert-admin-reset": ADMIN_RESET_MARKER }),
+      headers: new Headers({ "x-eduvert-admin-reset": adminResetMarker() }),
     });
     return { ok: true, error: "", notice: `Reset link emailed to ${target.email}. It works once, for 1 hour.` };
   } catch (error) {
