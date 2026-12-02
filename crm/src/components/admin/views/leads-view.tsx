@@ -37,6 +37,7 @@ export function LeadResultsView({
   basePath,
   entryTeams = [],
   catalogue = {},
+  showTeam = false,
 }: {
   result: LeadResults;
   filters: Required<LeadFilters>;
@@ -47,6 +48,8 @@ export function LeadResultsView({
   entryTeams?: string[];
   /** Each team's courses or destinations, for New enquiry. */
   catalogue?: Catalogue;
+  /** The combined workspace: each row names its team (decision Q01). */
+  showTeam?: boolean;
 }) {
   const pages = Math.max(1, Math.ceil(result.total / LEAD_PAGE_SIZE));
   const page = Math.min(result.page, pages);
@@ -127,12 +130,12 @@ export function LeadResultsView({
           <div className="lg:hidden">
             <List inset>
               {result.rows.map((lead) => (
-                <LeadRow key={lead.id} lead={lead} now={now} basePath={basePath} fromQuery={fromQuery} canClaim={can(viewer, "leads.claim")} />
+                <LeadRow key={lead.id} lead={lead} now={now} basePath={basePath} fromQuery={fromQuery} canClaim={can(viewer, "leads.claim")} showTeam={showTeam} />
               ))}
             </List>
           </div>
           <div className="hidden lg:block">
-            <LeadTable rows={result.rows} now={now} fromQuery={fromQuery} sort={filters.sort} sortHref={(sort) => listHref(filters, { sort, page: "1" })} canClaim={can(viewer, "leads.claim")} />
+            <LeadTable rows={result.rows} now={now} fromQuery={fromQuery} sort={filters.sort} sortHref={(sort) => listHref(filters, { sort, page: "1" })} canClaim={can(viewer, "leads.claim")} showTeam={showTeam} />
           </div>
         </>
       ) : null}

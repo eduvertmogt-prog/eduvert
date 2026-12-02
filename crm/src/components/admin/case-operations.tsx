@@ -10,7 +10,8 @@ import { correctCasePayment, recordAdjustment, recordCasePayment, setCaseFee, vo
 import { formatInr } from "@/lib/crm/labels";
 import { istTodayDate } from "@/lib/crm/present";
 import { formatIst } from "@/lib/crm/time";
-import { PAYMENT_KINDS, paymentKindLabel, type CaseAdjustment, type CaseOperations, type CasePayment } from "@/lib/db/operations";
+import { PAYMENT_KINDS, paymentKindLabel } from "@/lib/crm/payment";
+import type { CaseAdjustment, CaseOperations, CasePayment } from "@/lib/db/operations";
 
 const rupees = (paise: number) => formatInr(paise / 100);
 const GONE: ActionResult = { ok: false, error: "Connection lost. Nothing was saved; try again." };

@@ -6,16 +6,10 @@ import { query } from "@/lib/db/client";
  * adjustments) is enforced by the SQL functions in migration 0013; these wrappers only pass values in and outcomes out.
  */
 
-export type PaymentKind = "token_deposit" | "complete_payment";
+import type { PaymentKind } from "@/lib/crm/payment";
 
-export const PAYMENT_KINDS: { value: PaymentKind; label: string }[] = [
-  { value: "token_deposit", label: "Token Deposit" },
-  { value: "complete_payment", label: "Complete Payment" },
-];
-
-export function paymentKindLabel(kind: string): string {
-  return PAYMENT_KINDS.find((item) => item.value === kind)?.label ?? (kind === "deposit" ? "Deposit" : kind === "instalment" ? "Instalment" : "Payment");
-}
+// The payment kinds live in lib/crm/payment (no server imports) so client components can use them.
+export { PAYMENT_KINDS, paymentKindLabel, type PaymentKind } from "@/lib/crm/payment";
 
 export type CasePaymentChange = { changedAt: string; changedBy: string | null; old: Record<string, unknown>; new: Record<string, unknown> };
 

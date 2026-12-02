@@ -12,6 +12,7 @@ export { WORKSPACE_NAME };
 const MARK: Record<string, { initials: string; className: string }> = {
   dm: { initials: "DM", className: "bg-[#1d4ed8] text-white" },
   sa: { initials: "SA", className: "bg-[#0f766e] text-white" },
+  all: { initials: "2", className: "bg-ink text-white" },
 };
 
 function Mark({ team, size = 28 }: { team: string; size?: number }) {

@@ -43,5 +43,5 @@ async function LeadResults({ searchParams }: { searchParams: SearchParams }) {
   // New enquiries go to the current team; in the combined workspace the sheet asks which of the person's teams.
   const mayEnter = can(profile, "leads.claim") || can(profile, "team.edit");
   const entryTeams = !mayEnter || !profile.workspace ? [] : profile.workspace === "all" ? profile.workspaces.filter((item) => item !== "all") : [profile.workspace];
-  return <LeadResultsView result={clamped} filters={filters} viewer={{ id: profile.id, role: profile.role, permissions: profile.permissions }} entryTeams={entryTeams} catalogue={catalogue} now={new Date()} />;
+  return <LeadResultsView result={clamped} filters={filters} viewer={{ id: profile.id, role: profile.role, permissions: profile.permissions }} entryTeams={entryTeams} catalogue={catalogue} showTeam={profile.workspace === "all"} now={new Date()} />;
 }
