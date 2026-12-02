@@ -41,6 +41,9 @@ async function startCrm() {
     for (let i = 0; i < 80 && !(await crmUp()); i += 1) await new Promise((r) => setTimeout(r, 500));
   }
   assert.ok(await crmUp(), "CRM started");
+  // A fresh dev server compiles each route on its first request; do that now, so a site's send does not time out on it.
+  await fetch(`${CRM}/api/intake/v1/submissions`, { method: "POST", body: "{}" }).catch(() => null);
+  await fetch(`${CRM}/api/intake/v1/queue-status`, { method: "POST", body: "{}" }).catch(() => null);
 }
 
 const drain = (site) =>
@@ -164,7 +167,8 @@ describe("website → CRM intake, end to end", () => {
       assert.deepEqual([row.status, row.attempts, row.last_status, row.last_error, row.waiting], ["pending", 1, null, "network", true]);
     }
     // A scheduled drain before the backoff has passed does not hammer the CRM.
-    assert.equal((await drain("sa")).retried, 0);
+    await drain("sa");
+    assert.equal((await outbox(saDb, sa.submissionId)).attempts, 1, "not retried before its backoff has passed");
     // Time passes; the CRM is still down: a second failed attempt, a longer wait.
     await due(saDb);
     await drain("sa");
