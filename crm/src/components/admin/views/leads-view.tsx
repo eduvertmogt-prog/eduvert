@@ -10,6 +10,7 @@ import { can, type PermissionHolder } from "@/lib/crm/rules";
 import { NewEnquiryButton } from "@/components/admin/new-enquiry";
 import { IncomingCallButton } from "@/components/admin/incoming-call";
 import { buildFromQuery } from "@/lib/crm/source";
+import type { Catalogue } from "@/lib/crm/programmes";
 
 export type LeadResults = Awaited<ReturnType<typeof listLeads>>;
 
@@ -28,7 +29,25 @@ function listHref(filters: Required<LeadFilters>, override: Partial<Record<keyof
   return query ? `/admin/leads?${query}` : "/admin/leads";
 }
 
-export function LeadResultsView({ result, filters, viewer, now, basePath, entryWorkspace = null }: { result: LeadResults; filters: Required<LeadFilters>; viewer: PermissionHolder; now: Date; basePath?: string; /** The workspace this person may add enquiries to by hand (null: no New enquiry button). */ entryWorkspace?: string | null }) {
+export function LeadResultsView({
+  result,
+  filters,
+  viewer,
+  now,
+  basePath,
+  entryTeams = [],
+  catalogue = {},
+}: {
+  result: LeadResults;
+  filters: Required<LeadFilters>;
+  viewer: PermissionHolder;
+  now: Date;
+  basePath?: string;
+  /** The teams this person may add enquiries to by hand from this workspace (none: no New enquiry button). */
+  entryTeams?: string[];
+  /** Each team's courses or destinations, for New enquiry. */
+  catalogue?: Catalogue;
+}) {
   const pages = Math.max(1, Math.ceil(result.total / LEAD_PAGE_SIZE));
   const page = Math.min(result.page, pages);
   const start = result.total === 0 ? 0 : (page - 1) * LEAD_PAGE_SIZE + 1;
@@ -36,7 +55,7 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, entryW
   const hrefFor = (target: number) => listHref(filters, { page: String(target) });
   // The list the user came from travels in each link, so the lead page can later offer the next lead in it.
   const fromQuery = buildFromQuery("leads", { filters: { ...filters, page: String(page) } });
-  const hasOtherFilters = Boolean(filters.status || filters.stage || filters.quality || filters.assigned || filters.from || filters.to || filters.view !== "all");
+  const hasOtherFilters = Boolean(filters.status || filters.stage || filters.assigned || filters.from || filters.to || filters.view !== "all");
 
   return (
     <ResultsFrame>
@@ -58,8 +77,8 @@ export function LeadResultsView({ result, filters, viewer, now, basePath, entryW
           )}
         </div>
         <div className="-mr-3 flex items-center gap-1">
-          <NewEnquiryButton workspace={entryWorkspace} />
-          {can(viewer, "leads.claim") && can(viewer, "pool.view") ? <IncomingCallButton /> : null}
+          <NewEnquiryButton teams={entryTeams} catalogue={catalogue} />
+          {can(viewer, "pool.view") || can(viewer, "team.view_summary") ? <IncomingCallButton canClaim={can(viewer, "leads.claim")} /> : null}
           {can(viewer, "leads.export") ? (
             <Button href="/admin/export" variant="quiet" size="s">
               <Download aria-hidden="true" className="h-4 w-4" />

@@ -4,16 +4,16 @@ import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 import { markNavigation } from "@/components/admin/back-button";
-import { CalendarClock, CalendarRange, ChartColumn, Ellipsis, House, Settings, Users, type LucideIcon } from "lucide-react";
+import { CalendarClock, ChartColumn, Ellipsis, House, Settings, Users, type LucideIcon } from "lucide-react";
 
 type RailItem = { href: string; label: string; icon: LucideIcon };
 
-/** Phone: four labelled tabs. "More" holds Insights, Team, Meta and Help, so it stays lit on those screens. */
+/** Phone: four labelled tabs. "More" holds Insights, Settings, Team and Needs correction, so it stays lit on those screens. */
 const TABS: (RailItem & { also?: string[] })[] = [
   { href: "/admin", label: "Today", icon: House },
   { href: "/admin/leads", label: "Leads", icon: Users },
   { href: "/admin/follow-ups", label: "Follow-ups", icon: CalendarClock },
-  { href: "/admin/settings", label: "More", icon: Ellipsis, also: ["/admin/insights", "/admin/schedule"] },
+  { href: "/admin/settings", label: "More", icon: Ellipsis, also: ["/admin/insights", "/admin/review"] },
 ];
 
 /** Desktop rail: Insights is listed directly. */
@@ -21,7 +21,6 @@ const RAIL: RailItem[] = [
   { href: "/admin", label: "Today", icon: House },
   { href: "/admin/leads", label: "Leads", icon: Users },
   { href: "/admin/follow-ups", label: "Follow-ups", icon: CalendarClock },
-  { href: "/admin/schedule", label: "Batches", icon: CalendarRange },
   { href: "/admin/insights", label: "Insights", icon: ChartColumn },
   { href: "/admin/settings", label: "Settings", icon: Settings },
 ];

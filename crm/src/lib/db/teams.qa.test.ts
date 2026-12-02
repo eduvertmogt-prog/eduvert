@@ -55,16 +55,13 @@ async function person(id: string, label: string, role: string, teams: string[], 
 
 async function lead(team: string, label: string, owner: string | null, number = phone()) {
   const rows = await sql<{ id: string }>(
-    `insert into leads (team_id, submission_id, reference, full_name, whatsapp_number,
-       form_status, completed_at, status, assigned_to, revenue_received, revenue_currency, paid_at, transaction_reference)
-     values ($1, gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $2, $3,
-       'complete', now(), $4::lead_status, $5::uuid, $6, 'INR', case when $6::numeric is null then null else now() end,
-       case when $6::numeric is null then null else 'UTR-' || $2 end)
+    `insert into leads (team_id, submission_id, reference, full_name, whatsapp_number, status, assigned_to)
+     values ($1, gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $2, $3, $4::lead_status, $5::uuid)
      returning id::text`,
-    [team, `${RUN} ${label}`, number, owner ? "contacting" : "new", owner, team === "sa" ? 77777 : null],
+    [team, `${RUN} ${label}`, number, owner ? "contacting" : "new", owner],
   );
   if (team === "sa") {
-    await sql(`insert into case_payments (id, lead_id, kind, amount_paise, paid_on, reference, recorded_by) values (gen_random_uuid(), $1::uuid, 'deposit', 7777700, current_date, 'UTR-QA', $2::uuid)`, [rows[0].id, P.founder]);
+    await sql(`insert into case_payments (id, lead_id, kind, amount_paise, paid_on, reference, recorded_by) values (gen_random_uuid(), $1::uuid, 'token_deposit', 7777700, current_date, $2, $3::uuid)`, [rows[0].id, `UTR-QA-${rows[0].id.slice(0, 8)}`, P.founder]);
   }
   return { id: rows[0].id, phone: number };
 }
@@ -153,10 +150,10 @@ describe("EduVert team separation", { skip: !enabled }, () => {
     const saInsights = await data.pipelineReport("all", P.saManager);
     const founderInsights = await data.pipelineReport("all", P.founder);
     for (const report of [dmInsights, saInsights, founderInsights]) assert.equal(report.error, "", "Insights failed to load");
-    // Only the SA leads carry payments (₹77,777 each); the DM manager's totals must not include them.
-    assert.equal(dmInsights.fees.received % 7777700 === 0 && dmInsights.fees.received > 0, false, `DM insights included SA payments: ${dmInsights.fees.received}`);
-    assert.ok(saInsights.fees.received >= 7777700 * 2);
-    assert.ok(founderInsights.fees.received >= saInsights.fees.received);
+    // Only the SA leads carry payments (₹77,777 each, no agreed fee yet, so shown apart); the DM manager's totals must not include them.
+    assert.equal(dmInsights.fees.noFee.received % 7777700 === 0 && dmInsights.fees.noFee.received > 0, false, `DM insights included SA payments: ${dmInsights.fees.noFee.received}`);
+    assert.ok(saInsights.fees.noFee.received >= 7777700 * 2);
+    assert.ok(founderInsights.fees.noFee.received >= saInsights.fees.noFee.received);
   });
 
   test("export: only the exporter's teams", async () => {
@@ -171,7 +168,7 @@ describe("EduVert team separation", { skip: !enabled }, () => {
     const actor = { id: P.dmManager };
     const attempts: [string, () => Promise<unknown>][] = [
       ["status", () => w.changeStatusRecord({ leadId: saOwned.id, actor, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: before })],
-      ["quality", () => w.setQualityRecord({ leadId: saOwned.id, quality: "hot", actor, expectedVersion: before })],
+      ["qualify", () => w.qualifyLeadRecord({ leadId: saOwned.id, actor, note: "", expectedVersion: before })],
       ["note", () => w.addNoteRecord(saOwned.id, "intrusion", actor)],
       ["call", () => w.logContactRecord({ leadId: saOwned.id, actor, kind: "spoke_to_prospect", note: "", dueAt: null, followUpNote: "" })],
       ["follow-up", () => w.scheduleFollowUpRecord({ leadId: saOwned.id, actor, assigneeId: null, dueAt: new Date(Date.now() + 86400000).toISOString(), note: "" })],
@@ -196,9 +193,9 @@ describe("EduVert team separation", { skip: !enabled }, () => {
   });
 
   test("writes: the All-teams manager and the Founder can work on both teams", async () => {
-    const saved = await w.setQualityRecord({ leadId: saOwned.id, quality: "warm", actor: { id: P.allTeamsManager }, expectedVersion: await version(saOwned.id) });
+    const saved = await w.qualifyLeadRecord({ leadId: saOwned.id, actor: { id: P.allTeamsManager }, note: "", expectedVersion: await version(saOwned.id) });
     assert.ok(saved.version);
-    const again = await w.setQualityRecord({ leadId: dmOwned.id, quality: "warm", actor: { id: P.founder }, expectedVersion: await version(dmOwned.id) });
+    const again = await w.qualifyLeadRecord({ leadId: dmOwned.id, actor: { id: P.founder }, note: "", expectedVersion: await version(dmOwned.id) });
     assert.ok(again.version);
   });
 

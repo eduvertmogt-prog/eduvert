@@ -9,10 +9,6 @@ import type { PermissionKey, Role } from "./access.ts";
 /** A signed-in person as the screens and server actions see them: role plus effective permissions, resolved by the database. */
 export type PermissionHolder = { id: string; role: Role; permissions: readonly PermissionKey[] };
 
-/** EduVert: the person works in more than one team (or all of them), so lists label each case's team. */
-export function worksAcrossTeams(holder: { teams?: readonly string[] | null }): boolean {
-  return holder.teams === null || (holder.teams?.length ?? 0) > 1;
-}
 
 export function can(holder: Pick<PermissionHolder, "permissions">, key: PermissionKey): boolean {
   return holder.permissions.includes(key);

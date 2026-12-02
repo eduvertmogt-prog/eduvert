@@ -25,7 +25,7 @@ function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean,
     name: row.full_name,
     programme: row.programme,
     note: row.note,
-    owner: row.assignee_name ?? "Unassigned",
+    owner: row.assignee_name ?? "Unclaimed queue",
     status: row.lead_status,
     stageLabel: row.stage_label,
     stageKey: row.stage_key,
@@ -118,7 +118,7 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
                     <span className="block truncate text-[15px] leading-[22px] text-ink-2 lg:text-[14px] lg:leading-5">{row.full_name}</span>
                     <span className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-ink-3">
                       <StageTag status={row.lead_status} />
-                      <span className="truncate">{[row.assignee_name ?? "Unassigned", row.note].filter(Boolean).join(" · ")}</span>
+                      <span className="truncate">{[row.assignee_name ?? "Unclaimed queue", row.note].filter(Boolean).join(" · ")}</span>
                     </span>
                   </span>
                   <span className="t-meta shrink-0 text-ink-3">Done {ago(row.completed_at, now)}</span>

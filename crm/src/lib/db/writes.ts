@@ -24,12 +24,10 @@ type Diag = {
   current_version: string | null;
   was_owner: boolean | null;
   status: string | null;
-  quality: string | null;
   qualified: boolean | null;
   paid: boolean | null;
   lost_reason: string | null;
   closed_at: string | null;
-  deal_value: string | null;
   stage_key: string | null;
   can_edit: boolean | null;
   access: string | null;
@@ -38,9 +36,10 @@ type Diag = {
 /** A CTE named `cur`: the lead as it was when the statement started, plus who owns it and whether the actor used to. */
 function leadDiag(lead: string, actor: string): string {
   return `cur as (
-      select ld.id, ld.assigned_to, ld.updated_at, ld.status::text as status, ld.lead_quality::text as quality,
-        ld.qualified_at is not null as qualified, ld.revenue_received is not null as paid,
-        ld.lost_reason, ld.closed_at::text as closed_at, ld.deal_value::text as deal_value, ld.stage_key, owner.name as owner_name,
+      select ld.id, ld.assigned_to, ld.updated_at, ld.status::text as status,
+        ld.qualified_at is not null as qualified,
+        exists (select 1 from case_payments cp where cp.lead_id = ld.id and cp.voided_at is null) as paid,
+        ld.lost_reason, ld.closed_at::text as closed_at, ld.stage_key, owner.name as owner_name,
         exists (
           select 1 from lead_activities a
           where a.lead_id = ld.id and a.activity_type = 'lead_reassigned' and a.previous_value = ${actor}::uuid::text
@@ -58,12 +57,10 @@ const DIAG_COLUMNS = `(select id::text from cur) as found,
       (select updated_at::text from cur) as current_version,
       (select was_owner from cur) as was_owner,
       (select status from cur) as status,
-      (select quality from cur) as quality,
       (select qualified from cur) as qualified,
       (select paid from cur) as paid,
       (select lost_reason from cur) as lost_reason,
       (select closed_at from cur) as closed_at,
-      (select deal_value from cur) as deal_value,
       (select stage_key from cur) as stage_key,
       (select can_edit from cur) as can_edit,
       (select access from cur) as access`;
@@ -84,7 +81,7 @@ function denial(diag: Pick<Diag, "found" | "owner" | "owner_name" | "was_owner" 
 
 /**
  * The latest change made to a lead after the version the user was looking at, as a sentence. This is what tells a user
- * "Priya set quality to Hot" when the field they tried to change is unchanged but something else moved the version on.
+ * "Priya moved the stage to Counselled" when the field they tried to change is unchanged but something else moved the version on.
  * Failure path only: one extra read, after the write was already refused.
  */
 async function changedSince(leadId: string, expectedVersion: string): Promise<string | null> {
@@ -140,7 +137,7 @@ async function failLead(
   });
 }
 
-export type StatusSnapshot = { status: string; stageKey: string | null; lostReason: string | null; closedAt: string | null; dealValue: number | null };
+export type StatusSnapshot = { status: string; stageKey: string | null; lostReason: string | null; closedAt: string | null };
 
 function snapshotOf(diag: Diag): StatusSnapshot {
   return {
@@ -148,26 +145,43 @@ function snapshotOf(diag: Diag): StatusSnapshot {
     stageKey: diag.stage_key,
     lostReason: diag.lost_reason,
     closedAt: diag.closed_at,
-    dealValue: diag.deal_value == null ? null : Number(diag.deal_value),
   };
 }
 
+const CLOSE_REASON = "Choose why the case closed. For Other, write a few words.";
+const PAST_FOLLOW_UP = "Choose a follow-up time that is not in the past.";
+
+/** Runs a lead write and turns the database's own refusals (a missing close reason) into a message for the person. */
+async function guarded<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    if (error instanceof Error && /CRM_CLOSE_REASON/.test(error.message)) throw new CrmWriteError(CLOSE_REASON);
+    throw error;
+  }
+}
+
+/** A follow-up time must not be in the past (decision D23); a minute's grace covers the time it takes to press Save. */
+function notPast(dueAt: string | null | undefined): boolean {
+  if (!dueAt) return true;
+  const at = Date.parse(dueAt.includes(" ") ? dueAt.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00") : dueAt);
+  return Number.isNaN(at) || at >= Date.now() - 60_000;
+}
+
 /**
- * Changes the sales stage. Returns the new version and the stage as it was, which is exactly what an Undo needs:
- * run this again with `status = previous.status`, `lostReason`/`closedAt` from `previous`, `restoreDealValue`
- * with `dealValue = previous.dealValue`, and the version returned here.
+ * Changes the stage. Returns the new version and the stage as it was, which is exactly what an Undo needs: run this again
+ * with `status = previous.status`, `lostReason`/`closedAt` from `previous`, and the version returned here. Closing a case
+ * without enrolment needs a reason from the team's list (the database refuses it otherwise).
  */
 export async function changeStatusRecord(input: {
   leadId: string;
   actor: Actor;
   status: string;
   note: string;
-  dealValue: number | null;
   closedAt: string | null;
   lostReason: string;
   expectedVersion: string;
-  restoreDealValue?: boolean;
-  /** Undo uses this: a lead with a recorded payment is never moved back by an undo. */
+  /** Undo uses this: an Enrolled case with a payment that is not voided is never moved back by an Undo (D34). */
   forbidPaid?: boolean;
   /**
    * EduVert: the team's pipeline stage within `status`. Must be an active stage of the case's team whose phase is `status`
@@ -175,62 +189,63 @@ export async function changeStatusRecord(input: {
    */
   stageKey?: string | null;
 }): Promise<{ version: string; previous: StatusSnapshot }> {
-  const rows = await query<Diag & { new_version: string | null }>(
-    `with ${leadDiag("$1", "$7")},
+  const rows = await guarded(() => query<Diag & { new_version: string | null }>(
+    `with ${leadDiag("$1", "$6")},
     updated as (
       update leads set
         status = $2::lead_status,
-        deal_value = case when $2 = 'won' or $9::boolean then $3::numeric else deal_value end,
         lost_reason = case
-          when $2 = 'lost' then nullif(btrim($4), '')
+          when $2 = 'lost' then nullif(btrim($3), '')
           when $2 not in ('won', 'lost') then null
           else lost_reason
         end,
         closed_at = case
-          when $2 in ('won', 'lost') then coalesce($5::timestamptz, now())
+          when $2 in ('won', 'lost') then coalesce($4::timestamptz, now())
           else null
         end,
-        stage_key = coalesce($12::text, stage_key)
+        stage_key = coalesce($10::text, stage_key)
       where id = $1::uuid
-        and public.crm_can_edit($8::uuid, assigned_to, team_id)
-        and updated_at = $6::timestamptz
-        and (not $11::boolean or revenue_received is null)
-        and ($12::text is null or exists (
-          select 1 from pipeline_stages s where s.team_id = leads.team_id and s.key = $12::text and s.phase = $2::lead_status and s.active))
+        and public.crm_can_edit($7::uuid, assigned_to, team_id)
+        and updated_at = $5::timestamptz
+        and (not $9::boolean or status <> 'won' or not exists (select 1 from case_payments cp where cp.lead_id = leads.id and cp.voided_at is null))
+        and ($10::text is null or exists (
+          select 1 from pipeline_stages s where s.team_id = leads.team_id and s.key = $10::text and s.phase = $2::lead_status and s.active))
       returning id, updated_at::text as version, stage_key
     ),
     logged as (
       insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value, note)
-      select cur.id, $7::uuid,
+      select cur.id, $6::uuid,
         case
           when cur.status in ('won', 'lost') and $2 not in ('won', 'lost') then 'lead_reopened'::activity_type
           when $2 = 'won' then 'deal_won'::activity_type
           when $2 = 'lost' then 'deal_lost'::activity_type
           else 'status_changed'::activity_type
         end,
-        cur.status, $2::text, nullif(btrim($10), '')
+        cur.status, $2::text, nullif(btrim($8), '')
       from cur
-      where exists (select 1 from updated) and (cur.status <> $2::text or $12::text is null)
+      where exists (select 1 from updated) and (cur.status <> $2::text or $10::text is null)
       returning id
     ),
     -- The finer stage, whenever it moved (alone when the phase did not change, so the timeline shows one line).
     stage_logged as (
       insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value, note)
-      select cur.id, $7::uuid, 'stage_changed'::activity_type, cur.stage_key, u.stage_key,
-        case when cur.status = $2::text then nullif(btrim($10), '') end
+      select cur.id, $6::uuid, 'stage_changed'::activity_type, cur.stage_key, u.stage_key,
+        case when cur.status = $2::text then nullif(btrim($8), '') end
       from cur, updated u
-      where u.stage_key is distinct from cur.stage_key and $12::text is not null
+      where u.stage_key is distinct from cur.stage_key and $10::text is not null
       returning id
     )
     select ${DIAG_COLUMNS}, (select version from updated) as new_version`,
-    [input.leadId, input.status, input.dealValue, input.lostReason, input.closedAt, input.expectedVersion, input.actor.id, input.actor.id, input.restoreDealValue === true, input.note, input.forbidPaid === true, input.stageKey ?? null],
-  );
+    [input.leadId, input.status, input.lostReason, input.closedAt, input.expectedVersion, input.actor.id, input.actor.id, input.note, input.forbidPaid === true, input.stageKey ?? null],
+  ));
   const row = rows[0];
   if (row?.new_version) return { version: row.new_version, previous: snapshotOf(row) };
   if (!row) throw new CrmWriteError("Lead not found.");
   const denied = denial(row, input.actor);
   if (denied) throw denied;
-  if (input.forbidPaid && row.paid) throw new CrmWriteError("A recorded payment cannot be undone.");
+  if (input.forbidPaid && row.paid && row.status === "won") {
+    throw new CrmWriteError("This case has a recorded payment, so Enrolled can't be undone. Correct or void the payment first, or change the stage normally.");
+  }
   return failLead(row, input.actor, input.leadId, input.expectedVersion, (state) => ({ field: "status", current: state.status ?? "", attempted: input.status }));
 }
 
@@ -247,31 +262,6 @@ export async function stagePhaseRecord(leadId: string, stageKey: string, actorId
     [leadId, stageKey, actorId],
   );
   return rows[0]?.phase ?? null;
-}
-
-export async function setQualityRecord(input: { leadId: string; quality: string; actor: Actor; expectedVersion: string }): Promise<{ version: string; previous: string }> {
-  const rows = await query<Diag & { new_version: string | null }>(
-    `with ${leadDiag("$1", "$4")},
-    updated as (
-      update leads set lead_quality = $2::lead_quality
-      where id = $1::uuid
-        and public.crm_can_edit($5::uuid, assigned_to, team_id)
-        and updated_at = $3::timestamptz
-      returning id, updated_at::text as version
-    ),
-    logged as (
-      insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value)
-      select id, $4::uuid, 'quality_changed', quality, $2::text from cur
-      where exists (select 1 from updated)
-      returning id
-    )
-    select ${DIAG_COLUMNS}, (select version from updated) as new_version`,
-    [input.leadId, input.quality, input.expectedVersion, input.actor.id, input.actor.id],
-  );
-  const row = rows[0];
-  if (row?.new_version) return { version: row.new_version, previous: row.quality ?? "unrated" };
-  if (!row) throw new CrmWriteError("Lead not found.");
-  return failLead(row, input.actor, input.leadId, input.expectedVersion, (state) => ({ field: "quality", current: state.quality ?? "", attempted: input.quality }));
 }
 
 /** Append-only: checks ownership, never conflicts. */
@@ -322,13 +312,13 @@ export async function logContactRecord(input: {
   status?: string | null;
   expectedVersion?: string | null;
   lostReason?: string;
-  dealValue?: number | null;
   closedAt?: string | null;
   completeFollowUp?: { id: string; version: string } | null;
   /** The team's stage within `status` (the caller derives `status` from it); checked against the case's team. */
   stageKey?: string | null;
 }): Promise<{ version: string; followUpId: string | null; followUpVersion: string | null; completedFollowUp: boolean; completedCount: number }> {
   if (input.kind === "no_answer" && !input.dueAt) throw new CrmWriteError("No answer needs a follow-up time.");
+  if (!notPast(input.dueAt)) throw new CrmWriteError(PAST_FOLLOW_UP);
   const status = input.status ?? null;
   if (status && !input.expectedVersion) throw new CrmWriteError("This lead was changed by someone else.");
   const change = `($9::text is not null and $9::text <> status::text)`;
@@ -344,9 +334,14 @@ export async function logContactRecord(input: {
         -- The follow-up's owner must work in the lead's team.
         and public.crm_in_team(p.id, (select team_id from leads where id = $1::uuid))
     ),
+    -- "No answer" on a Not Contacted case moves it to Contact Attempted, never to Contacted (decision Q16).
+    auto as (
+      select public.crm_attempted_stage(l.team_id, l.stage_key) as key from leads l
+      where l.id = $1::uuid and $4::text = 'no_answer' and $9::text is null and $15::text is null
+    ),
     fu as materialized (
       select id, note from follow_ups
-      where id = $14::uuid and lead_id = $1::uuid and status = 'pending' and updated_at = $15::timestamptz
+      where id = $13::uuid and lead_id = $1::uuid and status = 'pending' and updated_at = $14::timestamptz
       for update
     ),
     touched as (
@@ -354,7 +349,6 @@ export async function logContactRecord(input: {
         last_contacted_at = now(),
         reached_at = case when $4::text = 'spoke_to_prospect' then coalesce(reached_at, now()) else reached_at end,
         status = case when ${change} then $9::lead_status else status end,
-        deal_value = case when ${change} and $9::text = 'won' then $12::numeric else deal_value end,
         lost_reason = case
           when not ${change} then lost_reason
           when $9::text = 'lost' then nullif(btrim($11), '')
@@ -363,18 +357,19 @@ export async function logContactRecord(input: {
         end,
         closed_at = case
           when not ${change} then closed_at
-          when $9::text in ('won', 'lost') then coalesce($13::timestamptz, now())
+          when $9::text in ('won', 'lost') then coalesce($12::timestamptz, now())
           else null
         end,
-        stage_key = coalesce($16::text, stage_key)
+        stage_key = coalesce($15::text, (select key from auto), stage_key)
       where id = $1::uuid
         and public.crm_can_edit($3::uuid, assigned_to, team_id)
         and ($9::text is null or updated_at = $10::timestamptz)
-        and ($16::text is null or exists (
-          select 1 from pipeline_stages s where s.team_id = leads.team_id and s.key = $16::text and s.phase = $9::lead_status and s.active))
+        and ($15::text is null or exists (
+          select 1 from pipeline_stages s where s.team_id = leads.team_id and s.key = $15::text and s.phase = $9::lead_status and s.active))
         and ($4::text <> 'no_answer' or $6::timestamptz is not null)
+        and ($6::timestamptz is null or $6::timestamptz >= now() - interval '1 minute')
         and ($6::timestamptz is null or exists (select 1 from assignee))
-        and ($14::uuid is null or exists (select 1 from fu))
+        and ($13::uuid is null or exists (select 1 from fu))
       returning id, updated_at::text as version
     ),
     done as (
@@ -416,9 +411,10 @@ export async function logContactRecord(input: {
     ),
     stage_moved as (
       insert into lead_activities (lead_id, actor_user_id, activity_type, previous_value, new_value)
-      select cur.id, $2::uuid, 'stage_changed', cur.stage_key, $16::text
+      select cur.id, $2::uuid, 'stage_changed', cur.stage_key, coalesce($15::text, (select key from auto))
       from cur
-      where exists (select 1 from touched) and $16::text is not null and $16::text is distinct from cur.stage_key
+      where exists (select 1 from touched) and coalesce($15::text, (select key from auto)) is not null
+        and coalesce($15::text, (select key from auto)) is distinct from cur.stage_key
       returning id
     ),
     follow as (
@@ -440,9 +436,9 @@ export async function logContactRecord(input: {
       (select version from follow) as follow_version,
       exists (select 1 from assignee) as assignee_ok,
       (select count(*)::int from done) as done_count,
-      (select status::text from follow_ups where id = $14::uuid) as fu_status,
-      (select updated_at::text from follow_ups where id = $14::uuid) as fu_version,
-      (select lead_id::text from follow_ups where id = $14::uuid) as fu_lead`,
+      (select status::text from follow_ups where id = $13::uuid) as fu_status,
+      (select updated_at::text from follow_ups where id = $13::uuid) as fu_version,
+      (select lead_id::text from follow_ups where id = $13::uuid) as fu_lead`,
     [
       input.leadId,
       input.actor.id,
@@ -455,7 +451,6 @@ export async function logContactRecord(input: {
       status,
       input.expectedVersion ?? null,
       input.lostReason ?? "",
-      input.dealValue ?? null,
       input.closedAt ?? null,
       input.completeFollowUp?.id ?? null,
       input.completeFollowUp?.version ?? null,
@@ -495,8 +490,9 @@ export async function recordChannel(leadId: string, actor: Actor, channel: "phon
 }
 
 /**
- * Append-only: ownership only. The follow-up goes to the lead's owner (the actor when unassigned);
- * only someone holding team.edit may choose another active teammate with `assigneeId`.
+ * Append-only: ownership only. The follow-up goes to the case's owner, whoever creates it, even a Founder (decision D24);
+ * the actor when the case is unclaimed. Only someone holding team.edit may choose another active teammate with
+ * `assigneeId`. A time in the past is refused (D23).
  */
 export async function scheduleFollowUpRecord(input: {
   leadId: string;
@@ -505,6 +501,7 @@ export async function scheduleFollowUpRecord(input: {
   dueAt: string;
   note: string;
 }): Promise<{ followUpId: string; followUpVersion: string }> {
+  if (!notPast(input.dueAt)) throw new CrmWriteError(PAST_FOLLOW_UP);
   const rows = await query<Diag & { created_id: string | null; created_version: string | null; assignee_ok: boolean }>(
     `with ${leadDiag("$1", "$2")},
     lead as materialized (
@@ -651,8 +648,8 @@ export async function reopenFollowUpRecord(input: { followUpId: string; actor: A
 }
 
 /**
- * Moves a pending follow-up. Returns the time and note it had, so Undo can move it back with
- * `exactNote: true` (an empty note then means "no note", instead of "keep the current one").
+ * Reschedules a pending follow-up (the way to correct a mistaken time, decision D25). Returns the time and note it had, so
+ * Undo can move it back with `exactNote: true` (an empty note then means "no note", instead of "keep the current one").
  */
 export async function rescheduleFollowUpRecord(input: {
   followUpId: string;
@@ -662,6 +659,8 @@ export async function rescheduleFollowUpRecord(input: {
   actor: Actor;
   expectedVersion: string;
 }): Promise<{ followUpVersion: string; previous: { dueAt: string; note: string } }> {
+  // An Undo (exactNote) puts back the time it had, even if that has passed; a new time must not be in the past.
+  if (!input.exactNote && !notPast(input.dueAt)) throw new CrmWriteError(PAST_FOLLOW_UP);
   const rows = await query<FollowDiag & { new_version: string | null }>(
     `with ${followDiag("$1", "$2")},
     moved as (
@@ -687,17 +686,18 @@ export async function rescheduleFollowUpRecord(input: {
 }
 
 /**
- * Marks a lead qualified (a person's judgement that the enquiry is serious). Qualifying again after a clear restores it
- * and is logged as such. Only a completed enquiry can be qualified.
+ * Marks a case Qualified: the person has shown interest and the enquiry is valid and genuine, not junk (decision Q12). No
+ * demo, course choice, assessment or intake is required, and an Incomplete enquiry can be qualified too. Qualifying again
+ * after a clear restores it and is logged as such.
  */
 export async function qualifyLeadRecord(input: {
   leadId: string;
   actor: Actor;
   note: string;
   expectedVersion: string;
-}): Promise<{ outcome: "missing" | "incomplete" | "noop" | "restore" | "saved"; version: string | null }> {
+}): Promise<{ outcome: "missing" | "noop" | "restore" | "saved"; version: string | null }> {
   const { leadId, actor, note, expectedVersion } = input;
-  const saved = await query<Diag & { updated: string | null; restored: boolean | null; new_version: string | null; form_complete: boolean | null }>(
+  const saved = await query<Diag & { updated: string | null; restored: boolean | null; new_version: string | null }>(
     `with ${leadDiag("$1", "$2")},
      updated as (
        update leads set
@@ -707,7 +707,6 @@ export async function qualifyLeadRecord(input: {
          qualification_note = nullif(btrim($3), ''),
          qualification_revoked_at = null
        where id = $1::uuid
-         and form_status = 'complete'
          and qualified_at is null
          and public.crm_can_edit($2::uuid, assigned_to, team_id)
          and updated_at = $4::timestamptz
@@ -724,8 +723,7 @@ export async function qualifyLeadRecord(input: {
      select ${DIAG_COLUMNS},
        (select id::text from updated) as updated,
        (select activity_type = 'qualification_restored' from logged) as restored,
-       (select version from updated) as new_version,
-       (select form_status = 'complete' from leads where id = $1::uuid) as form_complete`,
+       (select version from updated) as new_version`,
     [leadId, actor.id, note, expectedVersion],
   );
   const result = saved[0];
@@ -734,7 +732,6 @@ export async function qualifyLeadRecord(input: {
   const denied = denial(result, actor);
   if (denied) throw denied;
   if (result.qualified) return { outcome: "noop", version: result.current_version };
-  if (!result.form_complete) return { outcome: "incomplete", version: null };
   return failLead(result, actor, leadId, expectedVersion, (state) => ({
     field: "qualification",
     current: state.qualified ? "qualified" : "not qualified",
@@ -783,13 +780,25 @@ export async function clearQualificationRecord(input: {
 }
 
 /**
- * EduVert: record the review of a contact conflict (migration 0016). Never merges anything. Refused, as "not found", for a
- * conflict on a case the actor may not edit.
+ * Completes an Incomplete enquiry (decision F18): only the case's current owner, once the contact has a name and an email
+ * (and the student a name). Missing details are filled in; nothing already there is overwritten.
  */
-export async function resolveConflictRecord(input: { conflictId: string; actor: Actor; decision: "same_person" | "different_people"; note: string }): Promise<"resolved" | "already" | "not_found" | "invalid"> {
-  const rows = await query<{ o_outcome: "resolved" | "already" | "not_found" | "invalid" }>(
-    `select o_outcome from crm_resolve_conflict($1::uuid, $2::uuid, $3, $4)`,
-    [input.actor.id, input.conflictId, input.decision, input.note],
+export async function completeDetailsRecord(input: { leadId: string; actor: Actor; name: string; email: string; studentName: string; expectedVersion: string }): Promise<
+  { outcome: "completed" | "not_found" | "not_owner" | "already" | "conflict" | "name" | "email" | "student"; version: string | null }
+> {
+  const rows = await query<{ o_outcome: string; o_version: string | null }>(
+    `select o_outcome, o_version from crm_complete_details($1::uuid, $2::uuid, $3, $4, $5, $6)`,
+    [input.actor.id, input.leadId, input.name, input.email, input.studentName, input.expectedVersion],
   );
-  return rows[0]?.o_outcome ?? "not_found";
+  const outcome = rows[0]?.o_outcome ?? "not_found";
+  return { outcome: outcome as "completed", version: rows[0]?.o_version ?? null };
+}
+
+/** Sets (or clears, with null) the case's intake month, "YYYY-MM-01" (decisions Q22, D39). Cases that may now duplicate it are labelled. */
+export async function setIntakeRecord(input: { leadId: string; actor: Actor; month: string | null; expectedVersion: string }): Promise<{ outcome: string; version: string | null }> {
+  const rows = await query<{ o_outcome: string; o_version: string | null }>(
+    `select o_outcome, o_version from crm_set_intake($1::uuid, $2::uuid, $3::date, $4)`,
+    [input.actor.id, input.leadId, input.month, input.expectedVersion],
+  );
+  return { outcome: rows[0]?.o_outcome ?? "not_found", version: rows[0]?.o_version ?? null };
 }

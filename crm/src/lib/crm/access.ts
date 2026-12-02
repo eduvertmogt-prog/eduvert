@@ -1,7 +1,7 @@
 /*
  * Roles, permissions and lead access. Pure: no I/O.
  *
- * The database is the authority. db/migrations/0007_crm_permissions.sql holds the same catalog, and every read and write
+ * The database is the authority. The migrations hold the same catalog (0001, 0010), and every read and write
  * resolves permissions there (crm_perm, crm_viewer, crm_access_level, crm_can_edit) inside the statement that reads or
  * writes. This file mirrors those rules so the server can shape responses a second time (defence in depth), the screens
  * can decide what to offer, and the rules can be unit-tested. The DB test suite checks that the two catalogs match.
@@ -34,6 +34,7 @@ export type PermissionKey =
   | "reports.team"
   | "insights.team"
   | "leads.export"
+  | "team.manage_counsellors"
   | "admin.team";
 
 export type Permission = {
@@ -54,14 +55,15 @@ export const PERMISSIONS: readonly Permission[] = [
   { key: "teams.all", label: "All teams", requires: null, locks: lock(true, null, false) },
   { key: "pool.view", label: "See unclaimed enquiries", requires: null, locks: lock(true, null, null) },
   { key: "leads.claim", label: "Claim enquiries", requires: null, locks: lock(true, null, null) },
-  { key: "team.view_summary", label: "See team leads (summary)", requires: null, locks: lock(true, null, false) },
-  { key: "team.view_full", label: "See team leads in full", requires: "team.view_summary", locks: lock(true, null, false) },
-  { key: "team.edit", label: "Work on team leads", requires: "team.view_full", locks: lock(true, null, false) },
-  { key: "team.assign", label: "Assign and reassign leads", requires: "team.view_summary", locks: lock(true, null, false) },
-  { key: "team.exceed_capacity", label: "Assign beyond capacity", requires: "team.assign", locks: lock(true, null, false) },
-  { key: "reports.team", label: "Team Today and Follow-ups", requires: "team.view_summary", locks: lock(true, null, false) },
-  { key: "insights.team", label: "Team Insights", requires: null, locks: lock(true, null, false) },
-  { key: "leads.export", label: "Export leads", requires: null, locks: lock(true, null, false) },
+  { key: "team.view_summary", label: "See team cases (summary)", requires: null, locks: lock(true, null, null) },
+  { key: "team.view_full", label: "See team cases in full", requires: "team.view_summary", locks: lock(true, null, null) },
+  { key: "team.edit", label: "Work on team cases", requires: "team.view_full", locks: lock(true, null, null) },
+  { key: "team.assign", label: "Assign and reassign cases", requires: "team.view_summary", locks: lock(true, null, null) },
+  { key: "team.exceed_capacity", label: "Assign beyond capacity", requires: "team.assign", locks: lock(true, null, null) },
+  { key: "reports.team", label: "Team Today and Follow-ups", requires: "team.view_summary", locks: lock(true, null, null) },
+  { key: "insights.team", label: "Team Insights", requires: null, locks: lock(true, null, null) },
+  { key: "leads.export", label: "Export cases", requires: null, locks: lock(true, null, null) },
+  { key: "team.manage_counsellors", label: "Manage Counsellors", requires: null, locks: lock(true, null, false) },
   { key: "admin.team", label: "Team & Permissions", requires: null, locks: lock(true, false, false) },
 ];
 
@@ -78,8 +80,11 @@ export const DEFAULT_GRANTS: Record<Role, Partial<Record<PermissionKey, boolean>
     "pool.view": true,
     "leads.claim": true,
     "team.view_summary": true,
+    "team.view_full": true,
+    "team.edit": true,
     "team.assign": true,
     "reports.team": true,
+    "team.manage_counsellors": true,
   },
   sales_associate: { "pool.view": true, "leads.claim": true },
 };
@@ -107,7 +112,7 @@ export function effectivePermission(subject: { role: Role; active: boolean; role
   return current === null;
 }
 
-/** Whether a Founder may set this override. Never on yourself; never on a locked entry. */
+/** Whether an override may be set at all. Never on yourself; never on a locked entry. (Who may set it is decided in SQL.) */
 export function canChangeOverride(input: { actorId: string; targetId: string; targetRole: Role; key: PermissionKey }): "ok" | "self" | "locked" {
   if (input.actorId === input.targetId) return "self";
   if (roleLock(input.targetRole, input.key) !== null) return "locked";
@@ -135,14 +140,13 @@ export function accessLevel(viewer: AccessViewer | null, owner: string | null, s
  * and when it arrived. Nothing identifying.
  */
 export const POOL_FIELDS = [
-  "id", "reference", "form_status", "status", "source", "utm_source", "created_at", "completed_at",
-  "team_id", "program_kind", "program", "program_label", "intake", "stage_key", "stage_label",
+  "id", "reference", "status", "source", "utm_source", "created_at", "incomplete",
+  "team_id", "program_kind", "program", "program_label", "programmes", "intake", "intake_month", "stage_key", "stage_label",
 ] as const;
 
 /** Oversight: who, what stage, who owns it, and when things happened. No contact details, free text, money or click ids. */
 export const SUMMARY_FIELDS = [
   "full_name",
-  "lead_quality",
   "assigned_to",
   "assignee_name",
   "last_contacted_at",
@@ -154,7 +158,7 @@ export const SUMMARY_FIELDS = [
   "updated_at",
   "utm_medium",
   "utm_campaign",
-  "needs_review",
+  "likely_duplicate",
   "last_submission_at",
 ] as const;
 
@@ -167,15 +171,10 @@ export const FULL_ONLY_FIELDS = [
   "fbclid",
   "landing_page_url",
   "cta_source",
-  "deal_value",
   "lost_reason",
   "qualified_by",
   "qualification_note",
   "qualification_revoked_at",
-  "revenue_received",
-  "paid_at",
-  "transaction_reference",
-  "won_by",
   "next_follow_up_id",
   "next_follow_up_note",
   "next_follow_up_assigned_to",
@@ -225,13 +224,11 @@ export function reasonOk(code: string, note: string): boolean {
   return code !== "other" || note.trim().length >= 3;
 }
 
-/** A complete number in E.164, or null. Partial numbers are refused, so lookup cannot be used to browse. */
+/** A complete Indian mobile number (+91…), or null. Partial numbers are refused, so lookup cannot be used to browse. */
 export function normaliseLookupPhone(input: string): string | null {
   return normalisePhone(input);
 }
 
-/** The open (not Won or Lost) leads a person owns count toward the associate capacity limit. */
-export const DEFAULT_ASSOCIATE_CAPACITY = 20;
 
 /**
  * Like shapeLead, but keeps every key and sets the hidden ones to null, so typed rows keep their shape. Used on every row

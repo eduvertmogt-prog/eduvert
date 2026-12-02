@@ -1,4 +1,8 @@
 import { query } from "@/lib/db/client";
+import { siteHealth, type QueueHealth, type SiteHealth } from "@/lib/crm/health";
+
+export { siteHealth, type QueueHealth, type SiteHealth };
+
 
 /**
  * Website enquiries held for correction (intake_held) and the websites' delivery health (website_queue_status).
@@ -19,9 +23,13 @@ export type HeldEnquiry = {
   events: { at: string; kind: string; actor: string | null; detail: unknown }[];
 };
 
+/** Held enquiries of the teams in this workspace that the viewer may review (a team, or "all" for each of their teams). */
 export async function heldEnquiries(viewerId: string, workspace: string): Promise<{ open: HeldEnquiry[]; recent: HeldEnquiry[]; allowed: boolean }> {
   const rows = await query<{ allowed: boolean; held: unknown }>(
-    `select crm_can_review_held($1::uuid, $2) as allowed,
+    `with t as (
+       select id from teams where ($2 = 'all' and crm_in_team($1::uuid, id)) or id = $2
+     )
+     select exists (select 1 from t where crm_can_review_held($1::uuid, t.id)) as allowed,
        coalesce((
          select json_agg(json_build_object(
            'id', h.id::text, 'site', h.site, 'submissionId', h.submission_id::text, 'receivedAt', h.received_at, 'status', h.status,
@@ -31,7 +39,7 @@ export async function heldEnquiries(viewerId: string, workspace: string): Promis
                       from intake_held_events e left join profiles ep on ep.id = e.actor where e.held_id = h.id)
          ) order by h.received_at desc)
          from intake_held h left join profiles p on p.id = h.resolved_by
-         where h.team_id = $2 and crm_can_review_held($1::uuid, $2)
+         where h.team_id in (select id from t) and crm_can_review_held($1::uuid, h.team_id)
            and (h.status = 'open' or h.resolved_at > now() - interval '14 days')
        ), '[]'::json) as held`,
     [viewerId, workspace],
@@ -40,22 +48,42 @@ export async function heldEnquiries(viewerId: string, workspace: string): Promis
   return { open: all.filter((item) => item.status === "open"), recent: all.filter((item) => item.status !== "open"), allowed: rows[0]?.allowed === true };
 }
 
-export type QueueHealth = { site: string; reportedAt: string | null; pending: number; oldestPendingAt: string | null; rejected: number; lastError: string | null };
+export type TeamNotice = { team: string; held: number; canReview: boolean; health: SiteHealth };
 
-/** The workspace's website delivery, and (for reviewers) how many of its enquiries wait for correction. */
-export async function workspaceNotices(viewerId: string): Promise<{ workspace: string | null; held: number; canReview: boolean; queue: QueueHealth | null }> {
-  const rows = await query<{ workspace: string | null; can_review: boolean; held: number; queue: QueueHealth | null }>(
-    `with w as (select crm_workspace($1::uuid) as team)
-     select w.team as workspace,
-       coalesce(crm_can_review_held($1::uuid, w.team), false) as can_review,
-       (select count(*)::int from intake_held h where h.team_id = w.team and h.status = 'open' and crm_can_review_held($1::uuid, w.team)) as held,
+/**
+ * For each team of the current workspace (one, or both in the combined workspace): its website's delivery health and how
+ * many of its enquiries wait for correction. Only people who may review a team's held enquiries (its Managers and the
+ * Founders) get that team's notices.
+ */
+export async function workspaceNotices(viewerId: string): Promise<{ workspace: string | null; teams: TeamNotice[] }> {
+  const rows = await query<{ workspace: string | null; team: string | null; can_review: boolean; held: number; queue: QueueHealth | null }>(
+    `with w as (select crm_workspace($1::uuid) as ws),
+       t as (select tm.id from teams tm, w where (w.ws = 'all' and crm_in_team($1::uuid, tm.id)) or tm.id = w.ws)
+     select (select ws from w) as workspace, t.id as team,
+       crm_can_review_held($1::uuid, t.id) as can_review,
+       (select count(*)::int from intake_held h where h.team_id = t.id and h.status = 'open') as held,
        (select json_build_object('site', s.site, 'reportedAt', s.reported_at, 'pending', s.pending, 'oldestPendingAt', s.oldest_pending_at,
-          'rejected', s.rejected, 'lastError', s.last_error) from website_queue_status s where s.site = w.team) as queue
-     from w`,
+          'rejected', s.rejected, 'lastError', s.last_error) from website_queue_status s where s.site = t.id) as queue
+     from t order by t.id`,
     [viewerId],
   );
-  const row = rows[0];
-  return { workspace: row?.workspace ?? null, held: row?.held ?? 0, canReview: row?.can_review === true, queue: row?.queue ?? null };
+  const workspace = rows[0]?.workspace ?? null;
+  return {
+    workspace,
+    teams: rows
+      .filter((row) => row.team && row.can_review)
+      .map((row) => ({ team: String(row.team), held: Number(row.held ?? 0), canReview: true, health: siteHealth(String(row.team), row.queue) })),
+  };
+}
+
+/** Every website's health, for Settings (Founders and Managers). */
+export async function websiteHealth(): Promise<SiteHealth[]> {
+  const rows = await query<{ team: string; queue: QueueHealth | null }>(
+    `select t.id as team, (select json_build_object('site', s.site, 'reportedAt', s.reported_at, 'pending', s.pending, 'oldestPendingAt', s.oldest_pending_at,
+        'rejected', s.rejected, 'lastError', s.last_error) from website_queue_status s where s.site = t.id) as queue
+     from teams t order by t.sort, t.id`,
+  );
+  return rows.map((row) => siteHealth(row.team, row.queue));
 }
 
 export async function fileHeldRecord(actorId: string, heldId: string, corrected: Record<string, unknown>) {

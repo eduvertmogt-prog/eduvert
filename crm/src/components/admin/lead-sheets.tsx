@@ -8,7 +8,7 @@ import { clearDraft, draftKey, readDraft, writeDraft } from "@/components/admin/
 import { Field, InputField, inputClass, textareaClass } from "@/components/admin/field";
 import { Sheet } from "@/components/admin/sheet";
 import { StageGlyph, stageHue } from "@/components/admin/stage";
-import { WhenPicker, useWhenPresets, whenValue, type WhenState } from "@/components/admin/when-picker";
+import { WhenPicker, isPastIst, useWhenPresets, whenValue, type WhenState } from "@/components/admin/when-picker";
 import {
   assignLead,
   changeLeadStatus,
@@ -21,7 +21,7 @@ import {
   type ActionResult,
   type Conflict,
 } from "@/lib/crm/actions";
-import { CONTACT_OPTIONS, LOST_REASONS, OPEN_STAGES, statusLabel } from "@/lib/crm/labels";
+import { CONTACT_OPTIONS, OPEN_STAGES, statusLabel } from "@/lib/crm/labels";
 import { istTodayDate } from "@/lib/crm/present";
 import { followUpRequired } from "@/lib/crm/rules";
 import { REASONS, reasonLabel } from "@/lib/crm/access";
@@ -49,15 +49,24 @@ type OutcomeDraft = { kind: string; stage: string; when: WhenState; note: string
 /** Stage choices in sheets carry their hue: glyph while unselected, check when selected. */
 const STAGE_CHOICES = OPEN_STAGES.map((option) => ({ ...option, ...stageHue(option.value), glyph: <StageGlyph status={option.value} size={14} /> }));
 
-/** A team's open pipeline stage (EduVert): stage key, its name, and the phase it belongs to. */
-export type TeamStage = { key: string; label: string; phase: string };
+/** A team's open pipeline stage (EduVert): stage key, its name, the phase it belongs to, and its system role if any. */
+export type TeamStage = { key: string; label: string; phase: string; systemRole?: "initial" | "attempted" | null };
 
 function teamStageChoices(stages: TeamStage[]) {
   return stages.map((stage) => ({ value: stage.key, label: stage.label, ...stageHue(stage.phase), glyph: <StageGlyph status={stage.phase} size={14} /> }));
 }
 
-/** The stage a call on a New case suggests: the team's first "contacting" stage (Contacted, Counselled). */
-function suggestedStage(stages: TeamStage[], current: string): string {
+/**
+ * The stage a call suggests for a case not contacted yet (decision Q16). "No answer" never counts as contact: a Not
+ * Contacted case goes to Contact Attempted. Speaking to them (or a call back, or other contact) suggests the team's first
+ * "contacted" stage (Contacted, Counselled). Anywhere further along, the stage stays.
+ */
+function suggestedStage(stages: TeamStage[], current: string, kind = ""): string {
+  const here = stages.find((stage) => stage.key === current);
+  if (here && here.phase !== "new") return current;
+  if (kind === "no_answer") {
+    return here?.systemRole === "initial" ? stages.find((stage) => stage.systemRole === "attempted")?.key ?? current : current;
+  }
   return stages.find((stage) => stage.phase === "contacting")?.key ?? current;
 }
 
@@ -67,7 +76,8 @@ const defaultWhen = (kind: string): string => (kind === "no_answer" || kind === 
  * The one place a call is recorded: result, stage, follow-up and note, saved in a single statement.
  *  - No answer needs a follow-up, preselected to the next working day at 11:00 IST, and it cannot be removed.
  *  - Call back requested preselects the same follow-up, but it can be removed.
- *  - A New lead preselects Contacting (a suggestion; the rep can change it).
+ *  - A case not contacted yet gets a suggested stage that follows the result: No answer moves Not Contacted to Contact
+ *    Attempted; speaking to them suggests the first contacted stage. The counsellor can change it.
  * Everything typed is kept as a draft per lead. On any failure the sheet stays open with its input and shows the error.
  */
 export function OutcomeSheet({
@@ -112,7 +122,8 @@ export function OutcomeSheet({
 
 function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, onSaved, completes, onDoneOnly, existing, stages = [], stageKey = "" }: Omit<Parameters<typeof OutcomeSheet>[0], "open">) {
   const useStages = stages.length > 0;
-  const initialStage = useStages ? (status === "new" ? suggestedStage(stages, stageKey) : stageKey) : status === "new" ? "contacting" : status;
+  const initialStage = useStages ? (status === "new" ? suggestedStage(stages, stageKey, initialKind) : stageKey) : status === "new" && initialKind !== "no_answer" ? "contacting" : status;
+  const [stageTouched, setStageTouched] = useState(false);
   const stageChoices = useStages ? teamStageChoices(stages) : STAGE_CHOICES;
   const key = draftKey(leadId, "outcome");
   const presets = useWhenPresets();
@@ -144,7 +155,9 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
     const was = defaultWhen(form.kind);
     let choice = form.when.choice;
     if (choice === was || (followUpRequired(kind) && choice === "none")) choice = defaultWhen(kind);
-    patch({ kind, when: { ...form.when, choice } });
+    // Until the stage is chosen by hand, it follows the result (No answer never suggests Contacted).
+    const stage = !stageTouched && status === "new" ? (useStages ? suggestedStage(stages, stageKey, kind) : kind === "no_answer" ? status : "contacting") : form.stage;
+    patch({ kind, stage, when: { ...form.when, choice } });
   }
 
   async function submit(goNext: boolean, versionOverride?: string, followUpVersion?: string) {
@@ -158,6 +171,10 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
     const due = form.when.choice === "none" ? "" : whenValue(presets, form.when);
     if (followUpRequired(form.kind) && !due) {
       setWhenError("No answer needs a follow-up. Choose when to call again.");
+      return;
+    }
+    if (due && isPastIst(due)) {
+      setWhenError("Choose a follow-up time that is not in the past.");
       return;
     }
     setBusy(goNext ? "next" : "save");
@@ -254,8 +271,11 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
           columns={2}
           options={stageChoices}
           value={form.stage}
-          onChange={(stage) => patch({ stage })}
-          suffix={status === "new" ? `${stageChoices.find((option) => option.value === initialStage)?.label ?? "Contacting"} suggested` : undefined}
+          onChange={(stage) => {
+            setStageTouched(true);
+            patch({ stage });
+          }}
+          suffix={status === "new" && form.stage !== stageKey ? `${stageChoices.find((option) => option.value === form.stage)?.label ?? "Contacted"} suggested` : undefined}
         />
         {showFollow ? (
           <WhenPicker
@@ -269,7 +289,9 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
           />
         ) : null}
         {form.kind === "no_answer" ? (
-          <p className="text-[13px] leading-[18px] text-ink-3">The lead stays active. A follow-up is required; the next working day at 11 am is suggested.</p>
+          <p className="text-[13px] leading-[18px] text-ink-3">
+            No answer doesn’t count as speaking to them: a Not Contacted case moves to Contact Attempted. A follow-up is required; the next working day at 11 am is suggested.
+          </p>
         ) : null}
         {existing && !completes && existing.dueNow ? (
           <p className="crm-notice">
@@ -311,17 +333,43 @@ function OutcomeInner({ onClose, leadId, status, initialKind, nextHref, call, on
 
 /* Follow-ups ------------------------------------------------------------------------------------------ */
 
-export function ScheduleSheet({ open, onClose, call, team, selfId, canChooseAssignee, onSaved, existing = null, onMoveInstead }: { open: boolean; onClose: () => void; call: Call; team: { id: string; name: string }[]; selfId: string; canChooseAssignee: boolean; onSaved: (result: ActionResult) => void; /** The lead already has a pending follow-up: offer to move it instead of adding a second. */ existing?: { dueText: string } | null; onMoveInstead?: () => void }) {
+export function ScheduleSheet({
+  open,
+  onClose,
+  call,
+  team,
+  selfId,
+  ownerId = null,
+  canChooseAssignee,
+  onSaved,
+  existing = null,
+  onMoveInstead,
+}: {
+  open: boolean;
+  onClose: () => void;
+  call: Call;
+  team: { id: string; name: string }[];
+  selfId: string;
+  /** The case's owner: who a new follow-up goes to unless someone else is chosen deliberately (decision D24). */
+  ownerId?: string | null;
+  canChooseAssignee: boolean;
+  onSaved: (result: ActionResult) => void;
+  /** The case already has a pending follow-up: offer to reschedule it instead of adding a second. */
+  existing?: { dueText: string } | null;
+  onMoveInstead?: () => void;
+}) {
   if (!open) return null;
-  return <ScheduleInner onClose={onClose} call={call} team={team} selfId={selfId} canChooseAssignee={canChooseAssignee} onSaved={onSaved} existing={existing} onMoveInstead={onMoveInstead} />;
+  return <ScheduleInner onClose={onClose} call={call} team={team} selfId={selfId} ownerId={ownerId} canChooseAssignee={canChooseAssignee} onSaved={onSaved} existing={existing} onMoveInstead={onMoveInstead} />;
 }
 
-function ScheduleInner({ onClose, call, team, selfId, canChooseAssignee, onSaved, existing, onMoveInstead }: Omit<Parameters<typeof ScheduleSheet>[0], "open">) {
+function ScheduleInner({ onClose, call, team, selfId, ownerId, canChooseAssignee, onSaved, existing, onMoveInstead }: Omit<Parameters<typeof ScheduleSheet>[0], "open">) {
   const presets = useWhenPresets();
   const [adding, setAdding] = useState(!existing);
   const [when, setWhen] = useState<WhenState>({ choice: "next", custom: "" });
   const [note, setNote] = useState("");
-  const [assignee, setAssignee] = useState("");
+  // The owner is the visible default; choosing anyone else (yourself included) is deliberate.
+  const defaultAssignee = ownerId ?? selfId;
+  const [assignee, setAssignee] = useState(defaultAssignee);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function submit() {
@@ -330,10 +378,14 @@ function ScheduleInner({ onClose, call, team, selfId, canChooseAssignee, onSaved
       setError("Choose when to follow up.");
       return;
     }
+    if (isPastIst(due)) {
+      setError("Choose a time that is not in the past.");
+      return;
+    }
     setBusy(true);
     setError("");
     const fields: Record<string, string> = { dueAt: due, note };
-    if (canChooseAssignee && assignee) fields.assignedTo = assignee;
+    if (canChooseAssignee && assignee && assignee !== defaultAssignee) fields.assignedTo = assignee;
     const result = await call(scheduleFollowUp, fields);
     setBusy(false);
     if (!result.ok) return setError(result.error);
@@ -352,13 +404,13 @@ function ScheduleInner({ onClose, call, team, selfId, canChooseAssignee, onSaved
               Add another
             </Button>
             <Button variant="primary" size="l" onClick={onMoveInstead}>
-              Move it instead
+              Reschedule it instead
             </Button>
           </div>
         }
       >
         <p className="text-[15px] leading-[22px] text-ink-2">
-          <strong className="font-semibold text-ink">Already scheduled: {existing.dueText}.</strong> Move that follow-up to a new time, or add a second one.
+          <strong className="font-semibold text-ink">Already scheduled: {existing.dueText}.</strong> Reschedule that follow-up to a new time, or add a second one.
         </p>
       </Sheet>
     );
@@ -377,12 +429,13 @@ function ScheduleInner({ onClose, call, team, selfId, canChooseAssignee, onSaved
         <WhenPicker presets={presets} state={when} onChange={setWhen} />
         <InputField name="note" label="Note" hint="Optional. For example: send pricing, call after 4 pm." value={note} maxLength={2000} onChange={(event) => setNote(event.currentTarget.value)} />
         {canChooseAssignee && team.length > 1 ? (
-          <Field label="Assign to" hint="Defaults to the lead's owner.">
+          <Field label="Assign to" hint={ownerId ? "The case’s owner gets it unless you choose someone else." : "Nobody owns this case yet, so it comes to you unless you choose someone."}>
             {(control) => (
-              <select value={assignee || selfId} onChange={(event) => setAssignee(event.currentTarget.value)} className={`${inputClass} crm-select`} {...control}>
+              <select value={assignee} onChange={(event) => setAssignee(event.currentTarget.value)} className={`${inputClass} crm-select`} {...control}>
                 {team.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
+                    {member.id === ownerId ? " (owner)" : ""}
                     {member.id === selfId ? " (you)" : ""}
                   </option>
                 ))}
@@ -415,6 +468,10 @@ function MoveInner({ onClose, call, item, onSaved }: { onClose: () => void; call
       setError("Choose the new time.");
       return;
     }
+    if (isPastIst(due)) {
+      setError("Choose a time that is not in the past.");
+      return;
+    }
     setBusy(true);
     setError("");
     const fields: Record<string, string> = { followUpId: item.id, dueAt: due, note, version: version ?? item.version };
@@ -428,7 +485,7 @@ function MoveInner({ onClose, call, item, onSaved }: { onClose: () => void; call
     onSaved(result, { id: item.id });
   }
   return (
-    <Sheet title="Move follow-up" subtitle={item.name} open onClose={onClose} footer={<Button variant="primary" size="l" block className="lg:w-auto" pending={busy} type="submit" form="move-form">Save new time</Button>}>
+    <Sheet title="Reschedule follow-up" subtitle={item.name} open onClose={onClose} footer={<Button variant="primary" size="l" block className="lg:w-auto" pending={busy} type="submit" form="move-form">Save new time</Button>}>
       <form
         id="move-form"
         aria-describedby={error ? "sheet-error" : undefined}
@@ -439,7 +496,7 @@ function MoveInner({ onClose, call, item, onSaved }: { onClose: () => void; call
         }}
       >
         <Notes>{item.dueLabel}.</Notes>
-        <WhenPicker presets={presets} state={when} onChange={setWhen} legend="Move to" />
+        <WhenPicker presets={presets} state={when} onChange={setWhen} legend="New time" />
         <InputField name="note" label="Note" hint="Optional" value={note} maxLength={2000} onChange={(event) => setNote(event.currentTarget.value)} />
         {conflict ? (
           <ConflictBanner
@@ -461,13 +518,29 @@ function MoveInner({ onClose, call, item, onSaved }: { onClose: () => void; call
 
 /* Close deal and Reopen -------------------------------------------------------------------------------- */
 
-export function CloseDealSheet({ open, onClose, call, onSaved, labels = { won: "Won", lost: "Lost" } }: { open: boolean; onClose: () => void; call: Call; onSaved: (result: ActionResult, outcome: "won" | "lost") => void; /** EduVert: the team's names for the two closing stages (Enrolled / Not enrolled, Enrolled / Closed). */ labels?: { won: string; lost: string } }) {
+export function CloseDealSheet({
+  open,
+  onClose,
+  call,
+  onSaved,
+  labels = { won: "Enrolled", lost: "Closed" },
+  reasons = [],
+}: {
+  open: boolean;
+  onClose: () => void;
+  call: Call;
+  onSaved: (result: ActionResult, outcome: "won" | "lost") => void;
+  /** EduVert: the team's names for the two closing stages (Enrolled / Not enrolled, Enrolled / Closed). */
+  labels?: { won: string; lost: string };
+  /** The team's own reasons for closing without enrolment (decision Q14). One is required. */
+  reasons?: string[];
+}) {
   if (!open) return null;
-  return <CloseDealInner onClose={onClose} call={call} onSaved={onSaved} labels={labels} />;
+  return <CloseDealInner onClose={onClose} call={call} onSaved={onSaved} labels={labels} reasons={reasons} />;
 }
 
-function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "Lost" } }: Omit<Parameters<typeof CloseDealSheet>[0], "open">) {
-  // Nothing is preselected: closing a deal is deliberate, and Lost takes the lead out of every queue.
+function CloseDealInner({ onClose, call, onSaved, labels = { won: "Enrolled", lost: "Closed" }, reasons = [] }: Omit<Parameters<typeof CloseDealSheet>[0], "open">) {
+  // Nothing is preselected: closing a case is deliberate, and closing it takes it out of every queue.
   const [outcome, setOutcome] = useState<"" | "won" | "lost">("");
   const [reason, setReason] = useState("");
   const [other, setOther] = useState("");
@@ -479,13 +552,12 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
   const today = istTodayDate(new Date());
   async function submit(version?: string) {
     if (!outcome) return;
-    const lostReason = reason === "other" ? other.trim() : reason;
     if (outcome === "lost" && !reason) {
-      setError("Choose why the lead was lost.");
+      setError(`Choose why the case is ${labels.lost.toLowerCase()}.`);
       return;
     }
-    if (outcome === "lost" && reason === "other" && !lostReason) {
-      setError("Write the reason, or choose one from the list.");
+    if (outcome === "lost" && reason === "other" && other.trim().length < 3) {
+      setError("Write the reason (a few words), or choose one from the list.");
       return;
     }
     setBusy(true);
@@ -494,7 +566,8 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
     if (outcome === "won") {
       if (closedOn) fields.closedOn = closedOn;
     } else {
-      fields.lostReason = lostReason;
+      fields.lostReason = reason;
+      if (reason === "other") fields.lostReasonOther = other.trim();
     }
     if (version) fields.version = version;
     const result = await call(changeLeadStatus, fields);
@@ -536,9 +609,12 @@ function CloseDealInner({ onClose, call, onSaved, labels = { won: "Won", lost: "
           </>
         ) : outcome === "lost" ? (
           <>
-            <Notes>The case leaves your queues and the follow-up lists. You can reopen it later.</Notes>
-            <ChoiceGroup legend="Reason" name="reason" columns={2} options={[...LOST_REASONS, { value: "other", label: "Other" }]} value={reason} onChange={setReason} />
-            {reason === "other" ? <InputField name="otherReason" label="Reason" maxLength={500} value={other} onChange={(event) => setOther(event.currentTarget.value)} /> : null}
+            <Notes>
+              The case leaves your queues and the follow-up lists. Overdue follow-ups are cancelled; later ones are cancelled if their time passes before it reopens.
+              You can reopen it later.
+            </Notes>
+            <ChoiceGroup legend="Reason (required)" name="reason" columns={2} options={[...reasons.map((item) => ({ value: item, label: item })), { value: "other", label: "Other" }]} value={reason} onChange={setReason} />
+            {reason === "other" ? <InputField name="otherReason" label="What happened" required minLength={3} maxLength={400} value={other} onChange={(event) => setOther(event.currentTarget.value)} /> : null}
           </>
         ) : null}
         <Field label="Note" hint="Optional">

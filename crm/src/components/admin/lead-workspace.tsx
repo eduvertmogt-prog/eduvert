@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { BadgeCheck, ChevronRight, CircleDashed, Flame, Phone, Plus, Snowflake, Sun, UserRound, UserRoundCheck, Mail } from "lucide-react";
+import { BadgeCheck, ChevronRight, CircleDashed, Phone, Plus, UserRound, UserRoundCheck, Mail } from "lucide-react";
 import { WhatsAppIcon } from "@/components/admin/whatsapp-icon";
 import { Button, buttonClass } from "@/components/admin/button";
 import { LeadBarFlag } from "@/components/admin/lead-bar-flag";
@@ -23,9 +23,9 @@ import {
   ScheduleSheet,
   type Call,
 } from "@/components/admin/lead-sheets";
-import { StageGlyph, qualityHue, stageHue } from "@/components/admin/stage";
+import { StageGlyph, stageHue } from "@/components/admin/stage";
 import { useToast } from "@/components/admin/toast";
-import { OwnerAvatar, QualityMark, StageTag, toneText } from "@/components/admin/ui";
+import { OwnerAvatar, StageTag, toneText } from "@/components/admin/ui";
 import { reasonLabel } from "@/lib/crm/access";
 import {
   cancelOwnershipRequestAction,
@@ -34,23 +34,21 @@ import {
   completeFollowUp,
   reopenFollowUp,
   rescheduleFollowUp,
-  setLeadQuality,
   changeLeadStatus,
   addNote,
-  undoQuality,
   undoStatusChange,
   type ActionResult,
   type Conflict,
   type Previous,
 } from "@/lib/crm/actions";
-import { CONTACT_OPTIONS, OPEN_STAGES, QUALITY_OPTIONS, phoneHref, statusLabel, whatsAppHref } from "@/lib/crm/labels";
+import { CONTACT_OPTIONS, OPEN_STAGES, phoneHref, statusLabel, whatsAppHref } from "@/lib/crm/labels";
 import type { Tone } from "@/lib/crm/present";
 
 export type WorkspaceLead = {
   id: string;
   /** leads.updated_at as text: the version every change must carry. */
   version: string;
-  /** The owner, or someone holding team.edit (decided by the database). Everyone else sees the lead read-only. */
+  /** The owner, or someone holding team.edit (decided by the database). Everyone else sees the case read-only. */
   canEdit: boolean;
   /** team.edit: may give a follow-up to someone other than the owner. */
   canChooseAssignee: boolean;
@@ -66,14 +64,14 @@ export type WorkspaceLead = {
   status: string;
   /** EduVert: the case's team stage, the team's open stages (in order) and the current stage's name. */
   stageKey: string;
-  stages: { key: string; label: string; phase: string }[];
+  stages: { key: string; label: string; phase: string; systemRole?: "initial" | "attempted" | null }[];
   stageLabel: string | null;
   /** The team's names for its closing stages, for the Close sheet. */
   closeLabels?: { won: string; lost: string };
-  quality: string;
+  /** The team's reasons for closing a case without enrolment (one is required). */
+  closeReasons: string[];
   assignedTo: string | null;
   ownerName: string | null;
-  formStatus: "incomplete" | "complete";
   /** Present: this page is only drawn with full access. */
   whatsapp: string;
   phoneDisplay: string;
@@ -88,16 +86,11 @@ export type WorkspaceLead = {
 
 export type WorkspaceFollowUp = { id: string; version: string; /** IST weekday ("THU" is drawn from "Thu") and day of month for the date tile. */ dueWeekday: string; dueDay: string; /** Overdue or due today: logging a call outcome completes it on the server. */ dueNow: boolean; dueSentence: string; dueText: string; dueTone: Tone; note: string; owner: string };
 
-type ConflictState = { where: "stage" | "quality" | "follow"; conflict: Conflict; retry: (version: string) => void; seenVersion: string };
+type ConflictState = { where: "stage" | "follow"; conflict: Conflict; retry: (version: string) => void; seenVersion: string };
 type MoveTarget = { id: string; version: string; note: string; dueLabel: string };
 type SheetName = "outcome" | "schedule" | "move" | "close" | "reopen" | "assign" | "approve" | "request" | "qualify" | null;
 
-const QUALITY_ICON = { hot: Flame, warm: Sun, cold: Snowflake, unrated: CircleDashed } as const;
 const STAGE_OPTIONS = OPEN_STAGES.map((option) => ({ ...option, ...stageHue(option.value), glyph: <StageGlyph status={option.value} size={14} /> }));
-const QUALITY_CHOICES = QUALITY_OPTIONS.map((option) => {
-  const Icon = QUALITY_ICON[option.value];
-  return { ...option, ...qualityHue(option.value), glyph: <Icon className="h-3.5 w-3.5" strokeWidth={2} /> };
-});
 /** Date tile tones: overdue, due today, later. */
 const TILE = {
   danger: "border-danger-line bg-danger-soft text-danger",
@@ -105,12 +98,13 @@ const TILE = {
   later: "border-line-strong bg-card text-ink",
 } as const;
 
-const NOT_PERMITTED = /no longer own|can change this lead|Claim this lead first|Lead not found|no longer exists/i;
+const NOT_PERMITTED = /no longer own|can change this (lead|case)|Claim this (lead|case) first|(Lead|Case) not found|no longer exists/i;
 
 /**
- * The interactive part of the lead page. Edits are limited to the owner and founders (the server enforces it; this
- * only decides what to offer). Every change carries the version it was made from; a conflict is shown next to the
- * control, never overwritten. Stage, quality, Done and Move offer an 8-second Undo through the shared toast.
+ * The interactive part of the case page. Edits are limited to the owner, the team's Managers (not on a Founder's case)
+ * and Founders (the server enforces it; this only decides what to offer). Every change carries the version it was made
+ * from; a conflict is shown next to the control, never overwritten. Stage, Done and Reschedule offer an 8-second Undo
+ * through the shared toast.
  */
 export function LeadWorkspace({
   lead,
@@ -163,14 +157,13 @@ export function LeadWorkspace({
   const [prompt, setPrompt] = useState(false);
   // The chip shows the new choice the moment it is tapped and keeps showing it until the refreshed page (a new version)
   // arrives or the save fails. Plain state, not a transition, so feedback never waits for the router.
-  const [chosen, setChosen] = useState<{ from: string; stage?: string; quality?: string } | null>(null);
+  const [chosen, setChosen] = useState<{ from: string; stage?: string } | null>(null);
   // With team stages the picker works in stage keys; the phase (status) follows from the chosen stage.
   const useStages = lead.stages.length > 0;
   const chosenStage = chosen && chosen.from === lead.version && chosen.stage ? chosen.stage : null;
   const stageKey = useStages ? chosenStage ?? lead.stageKey : "";
   const status = useStages ? lead.stages.find((stage) => stage.key === stageKey)?.phase ?? lead.status : chosenStage ?? lead.status;
   const stageName = (key: string) => (useStages ? lead.stages.find((stage) => stage.key === key)?.label ?? statusLabel(status) : statusLabel(key));
-  const quality = chosen && chosen.from === lead.version && chosen.quality ? chosen.quality : lead.quality;
   // After a save the action returns the new version. Use it until the refreshed page props catch up.
   const [versionOverride, setVersionOverride] = useState<{ from: string; value: string } | null>(null);
   const version = versionOverride && versionOverride.from === lead.version ? versionOverride.value : lead.version;
@@ -218,7 +211,7 @@ export function LeadWorkspace({
   const live: ConflictState | null = (() => {
     if (!conflict) return null;
     if (conflict.seenVersion === lead.version) return conflict;
-    const current = conflict.where === "stage" ? lead.stageLabel ?? statusLabel(lead.status) : conflict.where === "quality" ? (QUALITY_OPTIONS.find((item) => item.value === lead.quality)?.label ?? lead.quality) : conflict.conflict.current;
+    const current = conflict.where === "stage" ? lead.stageLabel ?? statusLabel(lead.status) : conflict.conflict.current;
     if (conflict.where !== "follow" && current === conflict.conflict.attempted) return null;
     return { ...conflict, conflict: { ...conflict.conflict, current, version: lead.version, summary: undefined } };
   })();
@@ -252,7 +245,7 @@ export function LeadWorkspace({
     setSheet("outcome");
   }
 
-  /* Stage and quality (with Undo) ------------------------------------------------------------------------ */
+  /* Stage (with Undo) ------------------------------------------------------------------------------------- */
   function undoStage(previous: Previous, from: string) {
     void (async () => {
       const result = await call(undoStatusChange, {
@@ -260,7 +253,6 @@ export function LeadWorkspace({
         ...(useStages && previous.stageKey ? { stage: previous.stageKey } : {}),
         lostReason: previous.lostReason ?? "",
         closedAt: previous.closedAt ?? "",
-        dealValue: previous.dealValue == null ? "" : String(previous.dealValue),
         version: from,
       });
       if (!result.ok) {
@@ -298,41 +290,6 @@ export function LeadWorkspace({
     })();
   }
 
-  function changeQuality(next: string, versionOverrideValue?: string) {
-    if (next === quality || busy) return;
-    setBusy("quality");
-    setConflict(null);
-    void (async () => {
-      setChosen((previous) => ({ ...(previous?.from === lead.version ? previous : {}), from: lead.version, quality: next }));
-      const result = await call(setLeadQuality, versionOverrideValue ? { quality: next, version: versionOverrideValue } : { quality: next });
-      setBusy(null);
-      if (!result.ok) {
-        setChosen(null);
-        if (result.conflict) raise("quality", result.conflict, (fresh) => changeQuality(next, fresh));
-        else fail(result, () => changeQuality(next));
-        return;
-      }
-      const previous = result.previous?.quality;
-      const from = result.version ?? version;
-      if (previous) {
-        offerUndo("Quality saved.", result, () => {
-          void (async () => {
-            const undone = await call(undoQuality, { quality: previous, version: from });
-            if (!undone.ok) {
-              if (undone.conflict) raise("quality", undone.conflict, () => router.refresh());
-              else fail(undone);
-              return;
-            }
-            setChosen({ from: lead.version, quality: previous });
-            toast.show({ text: "Change undone." });
-          })();
-        });
-      } else {
-        toast.show({ text: "Quality saved." });
-      }
-    })();
-  }
-
   function decideRequest(kind: "decline" | "withdraw") {
     const request = lead.pendingRequest;
     if (busy || !request) return;
@@ -358,7 +315,7 @@ export function LeadWorkspace({
         router.refresh();
         return;
       }
-      toast.show({ text: "Lead claimed. It’s yours." });
+      toast.show({ text: "Claimed. It’s yours." });
       router.refresh();
     })();
   }
@@ -398,7 +355,7 @@ export function LeadWorkspace({
     const previous = result.previous;
     const from = result.followUpVersion;
     if (previous?.dueAt !== undefined && from) {
-      offerUndo("Follow-up moved.", result, () => {
+      offerUndo("Follow-up rescheduled.", result, () => {
         void (async () => {
           const undone = await call(rescheduleFollowUp, { followUpId: item.id, dueAt: previous.dueAt ?? "", note: previous.note ?? "", exactNote: "1", version: from });
           if (!undone.ok) {
@@ -410,13 +367,12 @@ export function LeadWorkspace({
         })();
       });
     } else {
-      toast.show({ text: "Follow-up moved." });
+      toast.show({ text: "Follow-up rescheduled." });
     }
   }
 
   const pendingFollow = followUps.length > 0;
   const canLog = canEdit && !closed;
-  const canQualifyOrPay = lead.formStatus === "complete";
 
   // Below 400px the bar buttons keep their labels but use 12px side padding, so Call, WhatsApp and Log call (or the
   // icon pair, Log call and Next) fit side by side down to 360px. Wider screens keep the standard 20px.
@@ -502,7 +458,7 @@ export function LeadWorkspace({
           <p role="note" className="crm-strip mx-4 my-3 flex items-start gap-2.5 rounded-lg border border-line bg-sidebar p-3 text-[13px] leading-[18px] text-ink-2 lg:mx-0 lg:mt-4 lg:mb-0 lg:max-w-[720px]">
             <UserRound aria-hidden="true" className="mt-px h-4 w-4 shrink-0 text-ink-3" strokeWidth={1.75} />
             <span className="min-w-0">
-              {lead.ownerName ? `Owned by ${lead.ownerName}. Only ${lead.ownerName} can change this lead.` : "Claim this lead to work on it."}
+              {lead.ownerName ? `${lead.ownerName} owns this case. You can see it, but not change it.` : "Claim this case to work on it."}
             </span>
           </p>
         ) : null}
@@ -553,25 +509,6 @@ export function LeadWorkspace({
                   </div>
                 ) : null}
 
-                {canEdit ? (
-                  <ChoiceGroup variant="property" legend="Quality" legendIcon={<Flame aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />} name="quality" options={QUALITY_CHOICES} value={quality} onChange={(next) => changeQuality(next)} disabled={busy !== null} />
-                ) : (
-                  <div className="crm-prow">
-                    <p className="crm-prow-lab">
-                      <Flame aria-hidden="true" className="crm-prow-ic" strokeWidth={1.75} />
-                      Quality
-                    </p>
-                    <div className="crm-prow-val">
-                      <QualityMark quality={quality} />
-                    </div>
-                  </div>
-                )}
-                {live?.where === "quality" ? (
-                  <div className="crm-prow-conflict">
-                    <ConflictBanner conflict={live.conflict} onRetry={() => live.retry(live.conflict.version)} onKeep={() => setConflict(null)} busy={busy !== null} />
-                  </div>
-                ) : null}
-
                 <div className="crm-prow">
                   <p className="crm-prow-lab">
                     <UserRoundCheck aria-hidden="true" className="crm-prow-ic" strokeWidth={1.75} />
@@ -606,7 +543,7 @@ export function LeadWorkspace({
                   {lead.pendingRequest ? (
                     <div className="crm-prow-sub mt-2 grid gap-2 rounded-lg border border-line bg-sidebar p-3 text-[13px] leading-[18px] text-ink-2">
                       <p>
-                        {lead.pendingRequest.requested_by === selfId ? "You asked" : `${lead.pendingRequest.requested_by_name} asked`} to {lead.pendingRequest.kind === "release" ? "release this lead" : "hand this lead over"}: {reasonLabel(lead.pendingRequest.reason_code)}
+                        {lead.pendingRequest.requested_by === selfId ? "You asked" : `${lead.pendingRequest.requested_by_name} asked`} to {lead.pendingRequest.kind === "release" ? "release this case" : "hand this case over"}: {reasonLabel(lead.pendingRequest.reason_code)}
                         {lead.pendingRequest.reason_note ? ` — “${lead.pendingRequest.reason_note}”` : ""}.
                       </p>
                       <div className="flex flex-wrap gap-2">
@@ -674,7 +611,7 @@ export function LeadWorkspace({
                               setSheet("move");
                             }}
                           >
-                            Move
+                            Reschedule
                           </Button>
                           <Button variant="secondary" className="max-[399px]:px-2.5 max-[399px]:text-[14px]" pending={busy === `done-${item.id}`} disabled={busy !== null} onClick={() => completeItem(item)}>
                             Done
@@ -685,7 +622,9 @@ export function LeadWorkspace({
                   ))}
                 </ul>
               ) : (
-                <p className="text-[13px] leading-[18px] text-ink-3">{closed ? "No follow-up. Closed leads leave the follow-up lists." : "No follow-up scheduled."}</p>
+                <p className="text-[13px] leading-[18px] text-ink-3">
+                  {closed ? "No follow-up while the case is closed. Any whose time passes before it reopens are cancelled." : "No follow-up scheduled."}
+                </p>
               )}
               {live?.where === "follow" ? (
                 <div className="pt-2">
@@ -723,7 +662,7 @@ export function LeadWorkspace({
                     Qualified
                   </dt>
                   <dd className="crm-qrow-val">{lead.qualificationLabel}</dd>
-                  {canQualifyOrPay && canEdit ? (
+                  {canEdit ? (
                     <dd className="crm-qrow-btn">
                       <Button variant={lead.qualifiedNow ? "destructive" : "secondary"} className="min-w-24 justify-center" onClick={() => setSheet("qualify")}>
                         {lead.qualifiedNow ? "Clear" : "Qualify"}
@@ -737,7 +676,7 @@ export function LeadWorkspace({
                   ) : null}
                 </div>
               </dl>
-              {!canQualifyOrPay ? <p className="mt-4 text-[13px] leading-[18px] text-ink-3 lg:mt-2">Qualification opens once the enquiry is complete.</p> : null}
+              <p className="mt-4 text-[13px] leading-[18px] text-ink-3 lg:mt-2">Qualified means they have shown interest and the enquiry is genuine, not junk.</p>
             </Block>
             {operations}
           </div>
@@ -801,6 +740,7 @@ export function LeadWorkspace({
         }}
         team={team}
         selfId={selfId}
+        ownerId={lead.assignedTo}
         canChooseAssignee={lead.canChooseAssignee}
         onSaved={() => {
           setSheet(null);
@@ -810,13 +750,14 @@ export function LeadWorkspace({
       <MoveSheet open={sheet === "move"} onClose={() => setSheet(null)} call={call} item={moving} onSaved={onMoved} />
       <CloseDealSheet
         labels={lead.closeLabels}
+        reasons={lead.closeReasons}
         open={sheet === "close"}
         onClose={() => setSheet(null)}
         call={call}
         onSaved={(result, outcome) => {
           setSheet(null);
           const previous = result.previous;
-          const closedAs = `Marked as ${(outcome === "won" ? lead.closeLabels?.won : lead.closeLabels?.lost) ?? (outcome === "won" ? "won" : "lost")}.`;
+          const closedAs = `Marked ${(outcome === "won" ? lead.closeLabels?.won : lead.closeLabels?.lost) ?? (outcome === "won" ? "Enrolled" : "Closed")}.`;
           if (previous && result.version) offerUndo(closedAs, result, () => undoStage(previous, result.version as string));
           else toast.show({ text: closedAs });
         }}
@@ -830,8 +771,8 @@ export function LeadWorkspace({
         onSaved={(result) => {
           setSheet(null);
           const previous = result.previous;
-          if (previous && result.version) offerUndo("Lead reopened.", result, () => undoStage(previous, result.version as string));
-          else toast.show({ text: "Lead reopened." });
+          if (previous && result.version) offerUndo("Case reopened.", result, () => undoStage(previous, result.version as string));
+          else toast.show({ text: "Case reopened." });
         }}
       />
       <AssignSheet
@@ -844,7 +785,7 @@ export function LeadWorkspace({
         onSaved={(result) => {
           setSheet(null);
           toast.show({ text: result.notice || "Owner saved." });
-          // The owner changed: anything the browser holds for this lead is refreshed from the server.
+          // The owner changed: anything the browser holds for this case is refreshed from the server.
           router.refresh();
         }}
       />
@@ -881,7 +822,7 @@ export function LeadWorkspace({
         qualified={lead.qualifiedNow}
         onSaved={(result) => {
           setSheet(null);
-          toast.show({ text: result.notice || (lead.qualifiedNow ? "Qualification cleared." : "Lead qualified.") });
+          toast.show({ text: result.notice || (lead.qualifiedNow ? "Qualification cleared." : "Marked Qualified.") });
         }}
       />
     </>

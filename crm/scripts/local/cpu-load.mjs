@@ -51,10 +51,8 @@ console.log(`run ${RUN} from ${start.toISOString()}`);
 
 // 1. Repeated sign-ins (correct password): 9 in a minute, under the 10-per-minute limit.
 const user = await member("signer", "copper kettle morning rain");
-let session = "";
 for (let i = 0; i < 9; i += 1) {
-  const r = await call("sign-in ok", "/api/auth/sign-in/email", { method: "POST", body: { email: user, password: "copper kettle morning rain" } });
-  if (r.cookie) session = r.cookie;
+  await call("sign-in ok", "/api/auth/sign-in/email", { method: "POST", body: { email: user, password: "copper kettle morning rain" } });
   await wait(6_500);
 }
 await wait(61_000);
@@ -67,7 +65,7 @@ for (let i = 0; i < 5; i += 1) {
 await wait(61_000);
 
 // 3. Normal CRM use, signed in as a manager: the main screens, three rounds.
-const pages = ["/admin", "/admin/leads", "/admin/follow-ups", "/admin/insights", "/admin/schedule", "/admin/review", "/admin/settings", "/admin/settings/team"];
+const pages = ["/admin", "/admin/leads", "/admin/follow-ups", "/admin/insights", "/admin/review", "/admin/settings", "/admin/settings/team"];
 const viewer = await member("viewer", "harbour lantern quiet field");
 const signedIn = await call("sign-in ok", "/api/auth/sign-in/email", { method: "POST", body: { email: viewer, password: "harbour lantern quiet field" } });
 for (let round = 0; round < 3; round += 1) {
@@ -80,12 +78,11 @@ const someCase = (await db.query(`select id from leads order by created_at desc 
 if (someCase) for (let i = 0; i < 3; i += 1) await call("page /admin/leads/[id]", `/admin/leads/${someCase}`, { cookie: signedIn.cookie });
 for (let i = 0; i < 5; i += 1) await call("get-session", "/api/auth/get-session", { cookie: signedIn.cookie });
 
-// 4. Website intake and the public schedule.
+// 4. Website intake.
 for (let i = 0; i < 6; i += 1) {
   const p = { site: "sa", submissionId: randomUUID(), formId: "booking-dialog", intent: "counselling", submittedAt: new Date().toISOString(), contact: { name: `Load ${RUN} ${i}`, phone: `+9198${String(Date.now()).slice(-8)}`, email: `load${i}-${RUN}@example.com` }, attribution: { utm_source: "cpu-test" } };
   const s = signed("sa", process.env.INTAKE_SA, p);
   await call("intake submission", "/api/intake/v1/submissions", { method: "POST", body: s.body, headers: s.headers });
-  await call("public schedule", "/api/public/v1/schedule/dm");
 }
 
 // 5. Password resets: request + set a new password, for 3 accounts (within 5 reset requests per 10 minutes).

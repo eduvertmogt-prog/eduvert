@@ -10,7 +10,7 @@ import { LocalTestSignIn } from "@/components/admin/local-test-sign-in";
 import { localTestIdentities } from "@/lib/auth/local-identities";
 import { localTestAuthEnabled } from "@/lib/db/local";
 
-type Params = Promise<{ denied?: string; cleared?: string }>;
+type Params = Promise<{ denied?: string; signed_out?: string; cleared?: string }>;
 
 export default function LoginPage({ searchParams }: { searchParams: Params }) {
   return (
@@ -54,8 +54,8 @@ async function LoginScreen({ searchParams }: { searchParams: Params }) {
   if (profile) redirect("/admin");
   const signedIn = Boolean(await sessionUser());
   if (signedIn && params.cleared !== "1") redirect("/admin/logout");
-  // ?denied=1: a session was refused (for example a deactivated account), so say so once.
-  const notice = params.denied === "1" ? "This account can’t sign in. Ask a Founder." : "";
+  // After /admin/logout (a sign-out, or a session that ended): a plain notice that never says why (decision F19).
+  const notice = params.signed_out === "1" || params.denied === "1" ? "You’re signed out." : "";
   const identities = localTestAuthEnabled() ? await localTestIdentities() : [];
   return (
     <LoginFrame>

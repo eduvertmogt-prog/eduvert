@@ -71,7 +71,6 @@ export function SignInForm({ notice = "" }: { notice?: string }) {
     }
     setBusy(false);
     if (reply.status === 429) setError(tooMany(reply));
-    else if (reply.code === "ACCOUNT_DISABLED") setError("This account can’t sign in. Ask a Founder.");
     else if (reply.status === 401 || reply.status === 400) setError("That email and password don’t match. Check both, or reset your password.");
     else setError("Couldn’t sign in. Check your connection and try again.");
   }

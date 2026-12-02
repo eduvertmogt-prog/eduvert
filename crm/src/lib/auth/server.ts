@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { Pool, neonConfig } from "@neondatabase/serverless";
 import { Pool as PgPool } from "pg";
@@ -165,7 +165,21 @@ function createAuth(env: AuthEnv, url: string) {
           if (Number(rows[0]?.n ?? 0) > 3) throw new APIError("TOO_MANY_REQUESTS", { code: "RESET_LIMIT", message: "Too many reset requests for this address. Try again in an hour." });
         }
         if (ctx.path === "/reset-password" || ctx.path === "/change-password") {
-          const problem = passwordProblem(String(body.newPassword ?? ""));
+          // The same rule everywhere a password is chosen, the email check included (decision F09): the account's email comes
+          // from the reset link's pending record, or from the signed-in session.
+          let email = "";
+          try {
+            if (ctx.path === "/reset-password") {
+              const token = String((ctx.body as { token?: unknown } | undefined)?.token ?? ctx.query?.token ?? "");
+              const pending = token ? await ctx.context.internalAdapter.findVerificationValue(`reset-password:${token}`) : null;
+              if (pending?.value) email = String((await ctx.context.internalAdapter.findUserById(String(pending.value)))?.email ?? "");
+            } else {
+              email = String((await getSessionFromCtx(ctx))?.user?.email ?? "");
+            }
+          } catch {
+            email = "";
+          }
+          const problem = passwordProblem(String(body.newPassword ?? ""), email);
           if (problem) throw new APIError("BAD_REQUEST", { code: "WEAK_PASSWORD", message: problem });
         }
       }),
@@ -199,7 +213,8 @@ function createAuth(env: AuthEnv, url: string) {
           // A session only for an active CRM member: a disabled account is refused before any session exists.
           before: async (session) => {
             if (!(await mayHaveSession(pool, String(session.userId ?? "")))) {
-              throw new APIError("FORBIDDEN", { code: "ACCOUNT_DISABLED", message: "This account can't sign in. Ask a Founder." });
+              // The same answer as a wrong password, so it never confirms that the password was right (decision F19).
+              throw new APIError("UNAUTHORIZED", { code: "INVALID_EMAIL_OR_PASSWORD", message: "Invalid email or password" });
             }
             return { data: session };
           },

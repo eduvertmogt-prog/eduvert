@@ -111,7 +111,7 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.ok(team.every((t) => t.team_id === "sa"));
   });
 
-  test("phone and email that belong to two different contacts: nothing is merged, the case is flagged", async () => {
+  test("phone and email that belong to two different contacts: nothing is merged, the case is labelled Likely Duplicate", async () => {
     const a = await intake.ingestSubmission(submission({ contact: { name: `${RUN} Person A`, phone: uniquePhone(), email: email("Person A") } }));
     const bPhone = uniquePhone();
     const b = await intake.ingestSubmission(submission({ contact: { name: `${RUN} Person B`, phone: bPhone, email: email("Person B") } }));
@@ -120,8 +120,8 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.equal(mixed.contactId, b.contactId, "the phone's contact is used for now");
     const conflict = (await sql<{ contact_id: string; other_contact_id: string; reason: string; status: string }>(`select cc.contact_id::text, cc.other_contact_id::text, cc.reason, cc.status from contact_conflicts cc join submissions s on s.id = cc.submission_id where s.id = $1::uuid`, [mixed.submissionId]))[0];
     assert.deepEqual(conflict, { contact_id: b.contactId, other_contact_id: a.contactId, reason: "phone_and_email_differ", status: "open" });
-    const flagged = (await sql<{ needs_review: boolean }>(`select needs_review from leads where id = $1::uuid`, [mixed.leadId]))[0];
-    assert.equal(flagged.needs_review, true);
+    const flagged = (await sql<{ likely_duplicate: boolean }>(`select likely_duplicate from leads where id = $1::uuid`, [mixed.leadId]))[0];
+    assert.equal(flagged.likely_duplicate, true);
     const emails = await sql<{ email: string | null }>(`select email from contacts where id = any ($1::uuid[]) order by created_at`, [[a.contactId, b.contactId]]);
     assert.deepEqual(emails.map((e) => e.email), [email("Person A"), email("Person B")], "contacts keep their own details");
   });
@@ -161,14 +161,15 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.notEqual(again.leadId, first.leadId);
   });
 
-  test("the database refuses a second open case for the same student, programme and intake", async () => {
-    const result = await intake.ingestSubmission(submission({ contact: { name: `${RUN} Unique`, phone: uniquePhone() }, program: seo, intake: "Jan 2027" }));
-    await assert.rejects(
-      () => sql(`insert into leads (team_id, submission_id, reference, full_name, whatsapp_number, form_status, student_id, program_kind, program, intake)
-                 select team_id, gen_random_uuid(), 'DUP' || substr(md5(random()::text), 1, 5), full_name, whatsapp_number, 'complete', student_id, program_kind, program, intake
-                 from leads where id = $1::uuid`, [result.leadId]),
-      /leads_open_case_idx/,
-    );
+  test("two open cases of one student for the same course in different months are both labelled Likely Duplicate, never merged (D49)", async () => {
+    const contact = { name: `${RUN} Unique`, phone: uniquePhone(), email: email("Unique") };
+    const jan = await intake.ingestSubmission(submission({ contact, program: seo, intake: "Jan 2027" }));
+    const apr = await intake.ingestSubmission(submission({ contact, program: seo, intake: "Apr 2027" }));
+    assert.notEqual(apr.leadId, jan.leadId);
+    const flags = await sql<{ likely_duplicate: boolean }>(`select likely_duplicate from leads where id = any ($1::uuid[])`, [[jan.leadId, apr.leadId]]);
+    assert.deepEqual(flags.map((f) => f.likely_duplicate), [true, true]);
+    const other = await intake.ingestSubmission(submission({ contact, program: sem, intake: "Jan 2027" }));
+    assert.equal((await sql<{ d: boolean }>(`select likely_duplicate as d from leads where id = $1::uuid`, [other.leadId]))[0].d, false, "another course is simply another case");
   });
 
   test("submissions are a permanent record", async () => {
@@ -190,21 +191,21 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.deepEqual(await read(), { stage_key: "new", status: "new" });
     await sql(`update leads set stage_key = 'offer_received' where id = $1::uuid`, [lead.leadId]);
     assert.deepEqual(await read(), { stage_key: "offer_received", status: "proposal_sent" });
-    await sql(`update leads set lead_quality = 'hot' where id = $1::uuid`, [lead.leadId]);
+    await sql(`update leads set utm_campaign = 'edited' where id = $1::uuid`, [lead.leadId]);
     assert.deepEqual(await read(), { stage_key: "offer_received", status: "proposal_sent" }, "an unrelated edit keeps the finer stage");
     const version = (await sql<{ v: string }>(`select updated_at::text as v from leads where id = $1::uuid`, [lead.leadId]))[0].v;
-    await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "lost", note: "", dealValue: null, closedAt: null, lostReason: "Not interested", expectedVersion: version });
+    await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "lost", note: "", closedAt: null, lostReason: "Not interested", expectedVersion: version });
     assert.deepEqual(await read(), { stage_key: "closed", status: "lost" });
     await assert.rejects(() => sql(`update leads set stage_key = 'demo_booked' where id = $1::uuid`, [lead.leadId]), /leads_stage_fk|CRM_STAGE/, "another team's stage is refused");
   });
 
-  test("incoming call: international numbers, and a parent's number finds the child's case only within the caller's teams", async () => {
+  test("incoming call: Indian mobiles only, and a parent's number finds the child's case only within the caller's teams", async () => {
     const counsellor = randomUUID();
     await sql(`insert into profiles (id, name, email, crm_role) values ($1::uuid, $2, $3, 'sales_associate')`, [counsellor, `SA ${RUN}`, `sa-${RUN.toLowerCase()}@people-qa.example.com`]);
     await sql(`insert into profile_teams (profile_id, team_id) values ($1::uuid, 'sa')`, [counsellor]);
-    const abroad = `+44770090${String(Date.now() % 10000).padStart(4, "0")}`;
-    const uk1 = await intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Abroad`, phone: abroad }, program: uk, intake: "Sep 2027" }));
-    assert.deepEqual([(await own.phoneLookup(counsellor, abroad)).outcome, (await own.phoneLookup(counsellor, abroad)).leadId], ["pool", uk1.leadId]);
+    // One phone rule (Q20): a number abroad is not accepted by the intake, and the lookup refuses it.
+    await assert.rejects(() => intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Abroad`, phone: "+447700900123" } })), /contact phone/);
+    assert.equal((await own.phoneLookup(counsellor, "+447700900123")).outcome, "invalid");
 
     // A student who applied with their own number; later the parent fills a form for the same student with the parent's number.
     const studentPhone = uniquePhone();
@@ -247,6 +248,8 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
 
     // Summary access: no contacts, submissions or conflicts leave the database.
     const summaryViewer = await person("sales_manager", "sa", ["team.view_summary"]);
+    // Managers see team cases in full by default (Q03); this one has full view switched off.
+    await sql(`insert into crm_user_permissions (user_id, key, granted, updated_by) values ($1::uuid, 'team.view_full', false, $2::uuid)`, [summaryViewer, FOUNDER]);
     const summary = await data.getLead(first.leadId, summaryViewer);
     assert.equal(summary.access, "summary");
     assert.deepEqual([summary.caseInfo.contacts, summary.caseInfo.submissions, summary.caseInfo.conflicts], [[], [], []]);
@@ -267,39 +270,34 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     const saManager = await person("sales_manager", "sa", ["team.view_full", "team.edit"]);
     const detail = await data.getLead(sa.leadId, saManager);
     assert.equal(detail.caseInfo.conflicts.length, 1);
-    assert.deepEqual([detail.caseInfo.conflicts[0].otherName, detail.caseInfo.conflicts[0].otherLeadId, detail.caseInfo.conflicts[0].own], [null, null, true]);
+    assert.deepEqual([detail.caseInfo.conflicts[0].otherName, detail.caseInfo.conflicts[0].otherLeadId], [null, null]);
     assert.ok(!JSON.stringify(detail).includes(`${RUN} DM Learner`));
     const founderView = await data.getLead(sa.leadId, FOUNDER);
     assert.equal(founderView.caseInfo.conflicts[0].otherName, `${RUN} DM Learner`, "someone who works in both teams sees who it clashes with");
   });
 
-  test("recording a conflict review: only someone who may edit the case, nothing merged, flag cleared", async () => {
+  test("Likely Duplicate is a label only: no review is asked for and nothing is merged or overwritten (Q18, D35, D36)", async () => {
     const zoyaEmail = email("Review Zoya");
     const zoya = await intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Review Zoya`, phone: uniquePhone(), email: zoyaEmail } }));
     const vikram = await intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Review Vikram`, phone: uniquePhone(), email: zoyaEmail } }));
-    const conflictId = (await sql<{ id: string }>(`select id::text from contact_conflicts where submission_id = $1::uuid`, [vikram.submissionId]))[0].id;
-    const counsellor = await person("sales_associate", "sa");
-    const dmManager = await person("sales_manager", "dm", ["team.view_full", "team.edit"]);
-    const saManager = await person("sales_manager", "sa", ["team.view_full", "team.edit"]);
-    const resolve = (actor: string, decision: "same_person" | "different_people") => w.resolveConflictRecord({ conflictId, actor: { id: actor }, decision, note: "" });
-    assert.equal(await resolve(counsellor, "different_people"), "not_found", "a counsellor who does not own the case");
-    assert.equal(await resolve(dmManager, "different_people"), "not_found", "another team's manager");
-    assert.equal(await resolve(saManager, "different_people"), "resolved");
-    assert.equal(await resolve(saManager, "same_person"), "already");
-    const after = (await sql<{ needs_review: boolean; status: string; contacts: number }>(
-      `select l.needs_review, cc.status, (select count(*)::int from contacts where id in ($2::uuid, $3::uuid)) as contacts
-       from leads l, contact_conflicts cc where l.id = $1::uuid and cc.id = $4::uuid`, [vikram.leadId, vikram.contactId, zoya.contactId, conflictId]))[0];
-    assert.deepEqual(after, { needs_review: false, status: "different_people", contacts: 2 });
-    assert.equal(await count("lead_activities", "lead_id = $1::uuid and activity_type = 'contact_conflict_resolved'", [vikram.leadId]), 1);
+    const exists = await sql<{ n: number }>(`select count(*)::int as n from pg_proc where proname = 'crm_resolve_conflict'`);
+    assert.equal(exists[0].n, 0, "there is no same-person / different-people decision any more");
+    const after = (await sql<{ likely_duplicate: boolean; contacts: number }>(
+      `select l.likely_duplicate, (select count(*)::int from contacts where id in ($2::uuid, $3::uuid)) as contacts from leads l where l.id = $1::uuid`,
+      [vikram.leadId, vikram.contactId, zoya.contactId]))[0];
+    assert.deepEqual(after, { likely_duplicate: true, contacts: 2 });
+    const zoyaContact = (await sql<{ full_name: string; email: string | null }>(`select full_name, email from contacts where id = $1::uuid`, [zoya.contactId]))[0];
+    assert.deepEqual(zoyaContact, { full_name: `${RUN} Review Zoya`, email: zoyaEmail }, "the earlier contact is untouched");
+    assert.equal(await count("lead_activities", "lead_id = $1::uuid and activity_type = 'contact_conflict_flagged'", [vikram.leadId]), 1);
   });
 
   test("team stages through the status change: same-phase moves, undo, and another team's stage refused", async () => {
     const lead = await intake.ingestSubmission(submission({ site: "sa", contact: { name: `${RUN} Stage Flow`, phone: uniquePhone() }, program: uk, intake: "Sep 2027" }));
     const v = async () => (await sql<{ v: string; stage_key: string; status: string }>(`select updated_at::text as v, stage_key, status::text from leads where id = $1::uuid`, [lead.leadId]))[0];
-    const toApplying = await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "proposal_sent", stageKey: "applying", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: (await v()).v });
+    const toApplying = await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "proposal_sent", stageKey: "applying", note: "", closedAt: null, lostReason: "", expectedVersion: (await v()).v });
     assert.deepEqual([(await v()).stage_key, (await v()).status], ["applying", "proposal_sent"]);
     assert.equal(toApplying.previous.stageKey, "new");
-    await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "proposal_sent", stageKey: "offer_received", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: (await v()).v });
+    await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "proposal_sent", stageKey: "offer_received", note: "", closedAt: null, lostReason: "", expectedVersion: (await v()).v });
     const types = await sql<{ activity_type: string; previous_value: string; new_value: string }>(
       `select activity_type::text, previous_value, new_value from lead_activities where lead_id = $1::uuid and activity_type in ('status_changed', 'stage_changed') order by created_at`, [lead.leadId]);
     // A phase change logs the status line and the stage line; a move within the phase logs the stage line alone.
@@ -308,7 +306,7 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     ]);
     const before = await v();
     await assert.rejects(async () => {
-      await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "interested", stageKey: "demo_booked", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: before.v });
+      await w.changeStatusRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, status: "interested", stageKey: "demo_booked", note: "", closedAt: null, lostReason: "", expectedVersion: before.v });
     });
     assert.equal((await v()).stage_key, "offer_received", "a Digital Marketing stage never lands on a Study Abroad case");
     assert.equal(await w.stagePhaseRecord(lead.leadId, "visa", FOUNDER), "proposal_sent");
@@ -350,7 +348,7 @@ describe("EduVert people, submissions and cases", { skip: !enabled }, () => {
     assert.equal((await own.claimLeadRecord(lead.leadId, FOUNDER)).outcome, "claimed");
     await w.scheduleFollowUpRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, assigneeId: null, dueAt: new Date(Date.now() + 3600000).toISOString(), note: "Call" });
     const stale = (await sql<{ v: string }>(`select updated_at::text as v from leads where id = $1::uuid`, [lead.leadId]))[0].v;
-    await w.setQualityRecord({ leadId: lead.leadId, quality: "warm", actor: { id: FOUNDER }, expectedVersion: stale });
-    await assert.rejects(() => w.setQualityRecord({ leadId: lead.leadId, quality: "hot", actor: { id: FOUNDER }, expectedVersion: stale }), /changed|conflict/i);
+    await w.qualifyLeadRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, note: "", expectedVersion: stale });
+    await assert.rejects(() => w.clearQualificationRecord({ leadId: lead.leadId, actor: { id: FOUNDER }, note: "", expectedVersion: stale }), /changed|conflict/i);
   });
 });

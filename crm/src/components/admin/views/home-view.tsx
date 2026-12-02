@@ -4,7 +4,7 @@ import { LeadRow } from "@/components/admin/lead-row";
 import { ScrollMemory } from "@/components/admin/scroll-memory";
 import { Dot, EmptyState, ErrorState, List, PageHeader, Segmented, SkeletonRows } from "@/components/admin/ui";
 import type { AttentionItem, AttentionReason, dashboardData } from "@/lib/crm/data";
-import { dueShort, relativeAge, type Tone } from "@/lib/crm/present";
+import { dueShort, relativeAge, responseDeadline, type Tone } from "@/lib/crm/present";
 import { buildFromQuery } from "@/lib/crm/source";
 import { CRM_TIME_ZONE } from "@/lib/crm/time";
 
@@ -13,7 +13,7 @@ export type HomeData = Awaited<ReturnType<typeof dashboardData>>;
 /**
  * The queue, in the order the work happens. This is the order the data layer ranks leads in, and each lead appears in
  * exactly one group (its highest-priority reason):
- *   Overdue, No answer · no follow-up, Not yet called, Due today, No next step, Incomplete.
+ *   Overdue, No answer · no follow-up, Not yet called (Incomplete enquiries included, with their label), Due today, No next step.
  * "No answer" stays second because Phase A makes its follow-up a required next step. "No next step" is the safety net:
  * a quiet lead with nothing scheduled always lands somewhere.
  */
@@ -126,23 +126,21 @@ function reasonContext(item: AttentionItem, now: Date): { text: string; tone: To
   if ((item.reason === "overdue" || item.reason === "due_today") && item.dueAt) return dueShort(item.dueAt, now);
   if (item.reason === "no_answer") return { text: `No answer ${relativeAge(item.lead.last_contacted_at, now)}`, tone: "warn" };
   if (item.reason === "uncontacted") {
-    // Amber when new, red once it has waited more than a day.
-    const received = item.lead.completed_at ?? item.lead.created_at;
-    const late = now.getTime() - new Date(received).getTime() > 24 * 3600 * 1000;
-    return { text: `${late ? "Waiting" : "Not called"} · ${relativeAge(received, now)}`, tone: late ? "danger" : "warn" };
+    // Against the 24-hour promise (decision Q26): amber while in time, red with the hours left once the deadline is near,
+    // red once it has passed. Nights and weekends count (Q17).
+    const deadline = responseDeadline(item.lead.created_at, now);
+    if (deadline.state === "missed") return { text: `24h passed · ${relativeAge(item.lead.created_at, now)}`, tone: "danger" };
+    if (deadline.state === "soon") return { text: `Call within ${deadline.hoursLeft}h`, tone: "danger" };
+    return { text: `Not called · ${relativeAge(item.lead.created_at, now)}`, tone: "warn" };
   }
-  if (item.reason === "no_next_step") {
-    return item.lead.last_contacted_at
-      ? { text: `Last touch ${relativeAge(item.lead.last_contacted_at, now)}`, tone: "neutral" }
-      : { text: `Not called · ${relativeAge(item.lead.completed_at ?? item.lead.created_at, now)}`, tone: "warn" };
-  }
-  return { text: "Form incomplete", tone: "neutral" };
+  return item.lead.last_contacted_at
+    ? { text: `Last touch ${relativeAge(item.lead.last_contacted_at, now)}`, tone: "neutral" }
+    : { text: `Not called · ${relativeAge(item.lead.created_at, now)}`, tone: "warn" };
 }
 
 function moreHref(reason: AttentionReason, mine: boolean, profileId: string): string {
   const assigned = mine ? `&assigned=${profileId}` : "";
   if (reason === "uncontacted") return `/admin/leads?view=new${assigned}`;
-  if (reason === "incomplete") return `/admin/leads?view=incomplete${assigned}`;
   if (reason === "no_answer") return `/admin/leads?view=no_answer${assigned}`;
   if (reason === "no_next_step") return `/admin/leads?view=no_next_step${assigned}`;
   return mine ? "/admin/follow-ups?scope=mine" : "/admin/follow-ups";

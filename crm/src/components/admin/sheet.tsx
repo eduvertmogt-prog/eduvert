@@ -171,11 +171,3 @@ export function PrimaryButton({ children, pending = false, disabled = false, typ
     </Button>
   );
 }
-
-export function SecondaryButton({ children, onClick, type = "button", disabled = false, className = "" }: { children: ReactNode; onClick?: () => void; type?: "submit" | "button"; disabled?: boolean; className?: string }) {
-  return (
-    <Button type={type} onClick={onClick} disabled={disabled} variant="secondary" size="m" className={className}>
-      {children}
-    </Button>
-  );
-}

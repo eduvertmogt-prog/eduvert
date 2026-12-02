@@ -9,9 +9,10 @@ import {
   BadgeX,
   CalendarCheck,
   CalendarClock,
+  CalendarX,
   CircleAlert,
   ClockAlert,
-  Flame,
+  FileCheck,
   IndianRupee,
   Inbox,
   Megaphone,
@@ -19,20 +20,18 @@ import {
   PhoneForwarded,
   PhoneMissed,
   PhoneOutgoing,
-  Snowflake,
   StickyNote,
-  Sun,
   UserRound,
   UserRoundCheck,
   type LucideIcon,
 } from "lucide-react";
-import { ConflictReview } from "@/components/admin/conflict-review";
+import { CompleteDetails, IntakeEditor } from "@/components/admin/case-details";
 import { LeadBarFlag } from "@/components/admin/lead-bar-flag";
 import { LeadWorkspace, type WorkspaceFollowUp, type WorkspaceLead } from "@/components/admin/lead-workspace";
-import { BatchBlock, FeesBlock } from "@/components/admin/case-operations";
+import { FeesBlock } from "@/components/admin/case-operations";
 import type { CaseOperations } from "@/lib/db/operations";
 import { StageGlyph } from "@/components/admin/stage";
-import { Dot, LeadAvatar, NeutralTag, OwnerAvatar, QualityMark, ReviewTag, StageTag, TeamTag, toneText } from "@/components/admin/ui";
+import { Dot, DuplicateTag, IncompleteTag, LeadAvatar, OwnerAvatar, StageTag, TeamTag, toneText } from "@/components/admin/ui";
 import { WhatsAppIcon } from "@/components/admin/whatsapp-icon";
 import type { CrmProfile } from "@/lib/crm/auth";
 import { describeActivity } from "@/lib/crm/activity-text";
@@ -43,7 +42,6 @@ import {
   intentLabel,
   programmeLine,
   relationshipLabel,
-  statusLabel,
 } from "@/lib/crm/labels";
 import Link from "next/link";
 import { ago, dueByToday, dueLabel, dueSentence, istShortDate, istTime } from "@/lib/crm/present";
@@ -101,13 +99,12 @@ export function LeadDetailView({
     stages: info.stages.filter((stage) => stage.active && stage.phase !== "won" && stage.phase !== "lost"),
     stageLabel,
     closeLabels: {
-      won: info.stages.find((stage) => stage.active && stage.phase === "won")?.label ?? "Won",
-      lost: info.stages.find((stage) => stage.active && stage.phase === "lost")?.label ?? "Lost",
+      won: info.stages.find((stage) => stage.active && stage.phase === "won")?.label ?? "Enrolled",
+      lost: info.stages.find((stage) => stage.active && stage.phase === "lost")?.label ?? "Closed",
     },
-    quality: lead.lead_quality,
+    closeReasons: info.closeReasons,
     assignedTo: lead.assigned_to,
     ownerName: lead.assignee_name,
-    formStatus: lead.form_status,
     whatsapp: lead.whatsapp_number ?? "",
     phoneDisplay: formatPhone(lead.whatsapp_number ?? ""),
     email: info.contacts.find((item) => item.primary)?.email ?? info.contacts[0]?.email ?? null,
@@ -125,7 +122,7 @@ export function LeadDetailView({
   const pending = detail.followUps.filter((item) => item.status === "pending");
   const followUps: WorkspaceFollowUp[] = pending.map((item) => {
     const due = dueLabel(item.due_at, now);
-    return { id: item.id, version: item.version, ...dueTile(item.due_at), dueNow: dueByToday(item.due_at, now), dueSentence: dueSentence(item.due_at, now), dueText: due.text, dueTone: due.tone, note: item.note, owner: names.get(item.assigned_to) ?? "Teammate" };
+    return { id: item.id, version: item.version, ...dueTile(item.due_at), dueNow: dueByToday(item.due_at, now), dueSentence: dueSentence(item.due_at, now), dueText: due.text, dueTone: due.tone, note: item.note, owner: item.assigned_to ? names.get(item.assigned_to) ?? "Teammate" : "Unclaimed queue" };
   });
 
   const lastContact = detail.activities.find((item) => CONTACT_TYPES.has(item.activity_type)) ?? null;
@@ -133,7 +130,7 @@ export function LeadDetailView({
   // "When" comes from the lead itself (the same field the lists use); the activity log only supplies the wording.
   const touchAt = lead.last_contacted_at;
   const sameTouch = touchAt && lastContact && Math.abs(new Date(lastContact.created_at).getTime() - new Date(touchAt).getTime()) < 60_000 ? lastContact : null;
-  const touchWording = sameTouch ? describeActivity({ ...sameTouch, actor_user_id: null }, names, undefined, stageNames).text : lead.reached_at ? "Spoke to the prospect" : "Tried to reach them";
+  const touchWording = sameTouch ? describeActivity({ ...sameTouch, actor_user_id: null }, names, undefined, stageNames).text : lead.reached_at ? "Spoke to them" : "Tried to reach them";
   const touchActor = sameTouch?.actor_user_id ? who(sameTouch.actor_user_id) : "";
   const lastNote = detail.activities.find((item) => item.note?.trim() && (item.activity_type === "note_added" || CONTACT_TYPES.has(item.activity_type))) ?? null;
   const nextFollow = pending[0] ? dueLabel(pending[0].due_at, now) : null;
@@ -148,16 +145,15 @@ export function LeadDetailView({
       <div className="flex items-start gap-3 lg:items-center lg:gap-4">
         <LeadAvatar name={lead.full_name ?? ""} />
         <div className="min-w-0 flex-1">
-          <h1 className="t-display break-words">{lead.full_name}</h1>
+          <h1 className="t-display break-words">{lead.full_name ?? "Name not given"}</h1>
           <p className="mt-0.5 text-[14px] leading-5 break-words text-ink-2">{programme || "General enquiry"}</p>
         </div>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
         {info.team ? <TeamTag team={info.team.id} /> : null}
         <StageTag status={lead.status} label={stageLabel} />
-        {lead.needs_review ? <ReviewTag /> : null}
-        {lead.form_status === "incomplete" ? <NeutralTag>Form incomplete</NeutralTag> : null}
-        {lead.lead_quality && lead.lead_quality !== "unrated" ? <QualityMark quality={lead.lead_quality} /> : null}
+        {lead.incomplete ? <IncompleteTag /> : null}
+        {lead.likely_duplicate ? <DuplicateTag /> : null}
         <span className={`inline-flex items-center gap-1.5 text-[13px] leading-[18px] ${lead.assignee_name ? "text-ink-2" : "text-ink-3"}`}>
           <OwnerAvatar name={lead.assignee_name} size={18} self={lead.assigned_to === profile.id} />
           {lead.assignee_name ?? "Unassigned"}
@@ -178,7 +174,7 @@ export function LeadDetailView({
         {closed ? (
           <p className="flex items-center gap-2 text-[15px] leading-[22px] lg:text-[14px] lg:leading-5">
             <span className="min-w-0">
-              <span className="font-medium text-ink">{`Marked ${statusLabel(lead.status)}`}</span>
+              <span className="font-medium text-ink">{`Marked ${stageLabel ?? (lead.status === "won" ? "Enrolled" : "Closed")}`}</span>
               <span className="text-ink-2">
                 {lead.closed_at ? ` · ${ago(lead.closed_at, now)}` : ""}
                 {lead.status === "lost" && lead.lost_reason ? ` · ${lead.lost_reason}` : ""}
@@ -232,10 +228,10 @@ export function LeadDetailView({
                 {nextFollow.tone === "danger" ? <ClockAlert aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} /> : nextFollow.tone === "warn" ? <CalendarClock aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={2} /> : null}
                 {nextFollow.text}
               </span>
-              {pending[0] ? <span> · {names.get(pending[0].assigned_to) ?? "Teammate"}</span> : null}
+              {pending[0] ? <span> · {pending[0].assigned_to ? names.get(pending[0].assigned_to) ?? "Teammate" : "Unclaimed queue"}</span> : null}
             </>
           ) : closed ? (
-            <span className="text-ink-3">Closed leads have no follow-up.</span>
+            <span className="text-ink-3">Closed cases have no follow-up.</span>
           ) : (
             <span className="text-ink-3">No follow-up scheduled.</span>
           )}
@@ -247,14 +243,38 @@ export function LeadDetailView({
     </ViewBlock>
   );
 
+  const primary = info.contacts.find((item) => item.primary) ?? info.contacts[0] ?? null;
+  const campaigns = campaignHistory(info.submissions, lead);
   const before = (
     <ViewBlock title="Before you call">
-      <CaseConflicts conflicts={info.conflicts} canReview={canEdit} />
+      {lead.incomplete ? (
+        <CompleteDetails
+          leadId={lead.id}
+          version={detail.version ?? lead.updated_at}
+          isOwner={lead.assigned_to === profile.id}
+          ownerName={lead.assignee_name}
+          needName={!primary?.name}
+          needEmail={!primary?.email}
+          needStudent={!info.studentIsContact && !info.studentName}
+        />
+      ) : null}
+      <LikelyDuplicate conflicts={info.conflicts} flagged={lead.likely_duplicate === true} />
       <dl className="grid grid-cols-[112px_minmax(0,1fr)] items-baseline gap-x-2 lg:grid-cols-[140px_minmax(0,1fr)] lg:gap-x-3">
-        <Fact icon={GraduationCap} label={lead.program_kind === "destination" ? "Destination" : "Programme"} value={lead.program_label ?? "Not given (general enquiry)"} />
-        <Fact icon={CalendarDays} label="Intake" value={lead.intake ?? "Not given"} />
-        <Fact icon={Megaphone} label="Campaign" value={lead.utm_campaign || lead.utm_source || lead.source} />
-        <Fact icon={Phone} label="Phone" value={lead.whatsapp_number ? formatPhone(lead.whatsapp_number) : "Not given (email only)"} nowrap />
+        <Fact
+          icon={GraduationCap}
+          label={lead.program_kind === "destination" || lead.team_id === "sa" ? (lead.programmes.length > 1 ? "Destinations" : "Destination") : "Course"}
+          value={lead.program_label ?? "Not given (general enquiry)"}
+        />
+        <dt className="flex items-baseline gap-1.5 py-1 text-[13px] leading-[18px] text-ink-2">
+          <CalendarDays aria-hidden="true" className="hidden h-3.5 w-3.5 shrink-0 self-center text-ink-3 lg:block" strokeWidth={1.75} />
+          Intake
+        </dt>
+        <dd className="min-w-0 py-1 text-[15px] leading-[22px] lg:text-[14px] lg:leading-5">
+          <IntakeEditor leadId={lead.id} version={detail.version ?? lead.updated_at} intakeMonth={lead.intake_month} canEdit={canEdit && !closed} />
+        </dd>
+        <Fact icon={Megaphone} label={campaigns.latest ? "First campaign" : "Campaign"} value={campaigns.first} />
+        {campaigns.latest ? <Fact icon={Megaphone} label="Latest campaign" value={campaigns.latest} /> : null}
+        <Fact icon={Phone} label="Phone" value={lead.whatsapp_number ? formatPhone(lead.whatsapp_number) : "Not given"} nowrap />
       </dl>
       <CaseContacts contacts={info.contacts} studentName={info.studentName ?? lead.full_name} />
       <OtherCases cases={info.otherCases} />
@@ -282,10 +302,7 @@ export function LeadDetailView({
   const sourceBlock = <Enquiries submissions={info.submissions} reference={lead.reference} now={now} />;
 
   const operations = ops ? (
-    <>
-      <FeesBlock leadId={lead.id} ops={ops} canEdit={canEdit} />
-      <BatchBlock leadId={lead.id} team={lead.team_id} ops={ops} canEdit={canEdit} />
-    </>
+    <FeesBlock leadId={lead.id} ops={ops} canEdit={canEdit} canVoid={canEdit && (profile.role === "founder" || profile.role === "sales_manager")} />
   ) : null;
 
   return <LeadWorkspace lead={workspaceLead} followUps={followUps} selfId={profile.id} team={detail.team} nextHref={nextHref} header={header} lastTouch={lastTouch} before={before} activity={activity} source={sourceBlock} operations={operations} />;
@@ -302,7 +319,7 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
   const ownerIsFounder = detail.team.some((member) => member.id === lead.assigned_to && member.role === "founder");
   const canAssign = !pool && can(profile, "team.assign") && (isFounder(profile) || !ownerIsFounder);
   const nextHref = detail.queue?.nextId && source ? `/admin/leads/${detail.queue.nextId}?${sourceQuery(source)}` : null;
-  const received = lead.completed_at ?? lead.created_at;
+  const received = lead.created_at;
   const campaign = lead.utm_campaign || lead.utm_source || lead.source;
   return (
     <div className="px-4 pt-4 pb-28 lg:px-0 lg:pt-6 lg:pb-10">
@@ -322,9 +339,8 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
           {detail.caseInfo.team ? <TeamTag team={detail.caseInfo.team.id} /> : null}
           <StageTag status={lead.status} label={detail.caseInfo.stages.find((stage) => stage.key === lead.stage_key)?.label} />
-          {lead.needs_review ? <ReviewTag /> : null}
-          {lead.form_status === "incomplete" ? <NeutralTag>Form incomplete</NeutralTag> : null}
-          {!pool && lead.lead_quality && lead.lead_quality !== "unrated" ? <QualityMark quality={lead.lead_quality} /> : null}
+          {lead.incomplete ? <IncompleteTag /> : null}
+          {lead.likely_duplicate ? <DuplicateTag /> : null}
           <span className={`inline-flex items-center gap-1.5 text-[13px] leading-[18px] ${lead.assignee_name ? "text-ink-2" : "text-ink-3"}`}>
             <OwnerAvatar name={lead.assignee_name} size={18} />
             {pool ? "Unclaimed" : lead.assignee_name ?? "Unassigned"}
@@ -341,8 +357,8 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
       <div className="mt-6 grid gap-6 lg:max-w-[720px]">
         <ViewBlock title={pool ? "Enquiry" : "Summary"}>
           <dl className="grid grid-cols-[112px_minmax(0,1fr)] items-baseline gap-x-2 lg:grid-cols-[140px_minmax(0,1fr)] lg:gap-x-3">
-            <Fact icon={GraduationCap} label={lead.program_kind === "destination" ? "Destination" : "Programme"} value={lead.program_label ?? "Not given (general enquiry)"} />
-            <Fact icon={CalendarDays} label="Intake" value={lead.intake ?? "Not given"} />
+            <Fact icon={GraduationCap} label={lead.team_id === "sa" ? "Destination" : "Course"} value={lead.program_label ?? "Not given (general enquiry)"} />
+            <Fact icon={CalendarDays} label="Intake" value={lead.intake ?? "Not chosen yet"} />
             <Fact icon={Megaphone} label={pool ? "Source" : "Campaign"} value={pool ? lead.utm_source || lead.source : campaign} />
             <Fact icon={CalendarClock} label="Received" value={`${istShortDate(received)}, ${istTime(received)} (${ago(received, now)})`} />
             {pool ? null : <Fact icon={Phone} label="Last contact" value={lead.last_contacted_at ? ago(lead.last_contacted_at, now) : "Not called yet"} />}
@@ -353,7 +369,7 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
         <p role="note" className="crm-strip flex items-start gap-2.5 rounded-lg border border-line bg-sidebar p-3 text-[13px] leading-[18px] text-ink-2">
           {pool
             ? "The name, number and details appear once you claim it. If someone else claims it first, it leaves your list."
-            : `${lead.assignee_name ? `${lead.assignee_name} owns this lead.` : "Nobody owns this lead yet."} Phone number, notes and contact history are shown only to its owner and to people allowed to see team leads in full.`}
+            : `${lead.assignee_name ? `${lead.assignee_name} owns this case.` : "Nobody owns this case yet."} Phone number, notes and contact history are shown only to its owner and to people allowed to see team cases in full.`}
         </p>
 
         {pool ? (
@@ -373,7 +389,7 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
 
         {!pool && detail.pendingRequest ? (
           <p className="text-[13px] leading-[18px] text-ink-2">
-            {detail.pendingRequest.requested_by_name} asked to {detail.pendingRequest.kind === "release" ? "release this lead" : "hand this lead over"}: {reasonLabel(detail.pendingRequest.reason_code)}
+            {detail.pendingRequest.requested_by_name} asked to {detail.pendingRequest.kind === "release" ? "release this case" : "hand this case over"}: {reasonLabel(detail.pendingRequest.reason_code)}
             {detail.pendingRequest.reason_note ? ` — “${detail.pendingRequest.reason_note}”` : ""}.
           </p>
         ) : null}
@@ -394,7 +410,7 @@ function LimitedLeadView({ detail, profile, now, source }: { detail: LeadDetail 
 
         {nextHref ? (
           <a href={nextHref} className="text-[14px] leading-5 font-medium text-ink underline underline-offset-4">
-            Next lead
+            Next case
           </a>
         ) : null}
       </div>
@@ -473,9 +489,12 @@ function Detail({ label, value, wide = false }: { label: string; value: string; 
  */
 type Tier = 1 | 2 | 3 | 4;
 
-const T1 = new Set(["no_answer", "spoke_to_prospect", "call_back_requested", "contact_other", "note_added", "deal_won", "deal_lost", "payment_recorded", "lead_qualified", "qualification_cleared", "qualification_restored"]);
-const T2 = new Set(["follow_up_scheduled", "follow_up_rescheduled", "follow_up_completed"]);
-const T3 = new Set(["status_changed", "stage_changed", "lead_reopened", "quality_changed", "lead_claimed", "lead_assigned", "lead_reassigned"]);
+const T1 = new Set([
+  "no_answer", "spoke_to_prospect", "call_back_requested", "contact_other", "note_added", "deal_won", "deal_lost", "payment_recorded", "payment_corrected",
+  "payment_voided", "adjustment_recorded", "adjustment_voided", "fee_agreed", "lead_qualified", "qualification_cleared", "qualification_restored", "details_completed",
+]);
+const T2 = new Set(["follow_up_scheduled", "follow_up_rescheduled", "follow_up_completed", "follow_up_cancelled"]);
+const T3 = new Set(["status_changed", "stage_changed", "lead_reopened", "lead_claimed", "lead_assigned", "lead_reassigned", "lead_released", "intake_changed"]);
 const UNDOABLE = new Set(["status_changed", "stage_changed", "lead_reopened", "deal_won", "deal_lost"]);
 
 const STAGE_TEXT: Record<string, string> = { new: "text-st-new", contacting: "text-st-contacting", interested: "text-st-interested", proposal_sent: "text-st-proposal", won: "text-st-won", lost: "text-st-lost" };
@@ -503,7 +522,20 @@ function activityLook(item: LeadActivity, undone: boolean): { tier: Tier; icon: 
     case "deal_lost":
       return { tier, icon: stage("lost"), tile: "bg-st-lost-bg text-st-lost" };
     case "payment_recorded":
+    case "payment_corrected":
+    case "fee_agreed":
+    case "adjustment_recorded":
       return { tier, icon: ic(IndianRupee), tile: TILE_OK };
+    case "payment_voided":
+    case "adjustment_voided":
+      return { tier, icon: ic(IndianRupee), tile: TILE_SLATE };
+    case "details_completed":
+    case "held_filed":
+      return { tier, icon: ic(FileCheck), tile: TILE_SLATE };
+    case "intake_changed":
+      return { tier, icon: ic(CalendarDays), tile: "" };
+    case "follow_up_cancelled":
+      return { tier, icon: ic(CalendarX), tile: TILE_SLATE };
     case "lead_qualified":
       return { tier, icon: ic(BadgeCheck), tile: TILE_OK };
     case "qualification_cleared":
@@ -526,12 +558,6 @@ function activityLook(item: LeadActivity, undone: boolean): { tier: Tier; icon: 
       return { tier, icon: ic(Inbox), tile: TILE_SLATE };
     case "contact_conflict_flagged":
       return { tier, icon: ic(TriangleAlert), tile: "bg-warn-soft text-warn" };
-    case "quality_changed": {
-      const q = item.new_value;
-      const Icon = q === "hot" ? Flame : q === "warm" ? Sun : q === "cold" ? Snowflake : CircleAlert;
-      const hue = q === "hot" ? "text-q-hot" : q === "warm" ? "text-q-warm" : q === "cold" ? "text-q-cold" : "text-ink-3";
-      return { tier, icon: <span className={hue}>{ic(Icon)}</span>, tile: "" };
-    }
     case "lead_claimed":
     case "lead_assigned":
       return { tier, icon: <span className="text-ink-3">{ic(UserRoundCheck)}</span>, tile: "" };
@@ -626,42 +652,61 @@ function mergeStageLines(activities: LeadActivity[]): LeadActivity[] {
 
 /* EduVert case blocks ------------------------------------------------------------------------------------ */
 
-/** Open contact conflicts. Nothing was merged; the counsellor checks who is who before relying on the details. */
-function CaseConflicts({ conflicts, canReview }: { conflicts: CaseInfo["conflicts"]; canReview: boolean }) {
-  const open = conflicts.filter((conflict) => conflict.status === "open");
-  if (open.length === 0) return null;
+/**
+ * Likely Duplicate (decision Q18): the details match another contact or case. A label with its reasons, nothing more:
+ * nothing was merged or overwritten, and nobody has to decide anything.
+ */
+function LikelyDuplicate({ conflicts, flagged }: { conflicts: CaseInfo["conflicts"]; flagged: boolean }) {
+  if (!flagged && conflicts.length === 0) return null;
   return (
-    <div role="note" className="mb-3 grid gap-1.5 rounded-lg border border-warn-line bg-warn-soft p-3 text-[13px] leading-[18px] text-ink">
+    <div role="note" className="mb-3 grid gap-1.5 rounded-lg border border-warn-line bg-warn-soft p-3 text-[13px] leading-[18px] text-ink" data-testid="likely-duplicate">
       <p className="flex items-center gap-1.5 font-semibold text-warn">
         <TriangleAlert aria-hidden="true" className="h-4 w-4" strokeWidth={2} />
-        Check the contact details before you rely on them
+        Likely Duplicate
       </p>
-      <ul className="grid gap-1">
-        {open.map((conflict) => (
-          <li key={conflict.id}>
-            {conflictReasonLabel(conflict.reason)}
-            {conflict.otherName ? (
-              <>
-                {": "}
-                {conflict.otherLeadId ? (
-                  <Link href={`/admin/leads/${conflict.otherLeadId}`} className="font-medium underline underline-offset-2">
-                    {conflict.otherName}
-                  </Link>
-                ) : (
-                  <span className="font-medium">{conflict.otherName}</span>
-                )}
-              </>
-            ) : (
-              " (a contact you cannot see)"
-            )}
-            . Nothing was merged.
-            {canReview && conflict.own ? <ConflictReview conflictId={conflict.id} /> : null}
-            {!conflict.own ? <span className="block text-ink-2">Reviewed on the later enquiry.</span> : null}
-          </li>
-        ))}
-      </ul>
+      {conflicts.length ? (
+        <ul className="grid gap-1">
+          {conflicts.map((conflict) => (
+            <li key={conflict.id}>
+              {conflictReasonLabel(conflict.reason)}
+              {conflict.otherName ? (
+                <>
+                  {": "}
+                  {conflict.otherLeadId ? (
+                    <Link href={`/admin/leads/${conflict.otherLeadId}`} className="font-medium underline underline-offset-2">
+                      {conflict.otherName}
+                    </Link>
+                  ) : (
+                    <span className="font-medium">{conflict.otherName}</span>
+                  )}
+                </>
+              ) : (
+                " (a contact you cannot see)"
+              )}
+              .
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>Another open case for this student could be the same enquiry. See Other cases below.</p>
+      )}
+      <p className="text-ink-2">Nothing was merged or overwritten, and nothing has to be decided. Each enquiry keeps the details it was sent with.</p>
     </div>
   );
+}
+
+/** The case's first campaign and, when it differs, the latest one, each with when it came in (decision Q24). */
+function campaignHistory(submissions: CaseInfo["submissions"], lead: { utm_campaign: string | null; utm_source: string | null; source: string; created_at: string }): { first: string; latest: string | null } {
+  const label = (item: { campaign: string | null; source: string | null; fallback: string }, at: string) =>
+    `${item.campaign || item.source || item.fallback} · ${istShortDate(at)}`;
+  const firstText = label({ campaign: lead.utm_campaign, source: lead.utm_source, fallback: lead.source }, lead.created_at);
+  const newest = submissions[0];
+  if (!newest || submissions.length < 2) return { first: firstText, latest: null };
+  const latestText = label(
+    { campaign: newest.attribution.utm_campaign ?? null, source: newest.attribution.utm_source ?? null, fallback: newest.channel === "website" ? "No campaign" : intentLabel(newest.channel) },
+    newest.submittedAt,
+  );
+  return { first: firstText, latest: latestText };
 }
 
 /** Who to speak to about this student: the student and any parent or guardian, each with their own details. */
@@ -731,15 +776,15 @@ function Enquiries({ submissions, reference, now }: { submissions: CaseInfo["sub
                       </span>
                       <span className="block truncate text-ink-2">
                         {[source, programmeLine(item.programLabel, item.intake)].filter(Boolean).join(" · ")}
-                        {item.outcome === "conflict" ? " · flagged" : ""}
+                        {item.outcome === "conflict" ? " · Likely Duplicate" : ""}
                       </span>
                     </span>
                     <span className="shrink-0 font-medium text-ink-2 group-open:hidden">Show</span>
                     <span className="hidden shrink-0 font-medium text-ink-2 group-open:inline">Hide</span>
                   </summary>
                   <dl className="grid grid-cols-2 gap-x-4 gap-y-3 pt-1 pb-2">
-                    <Detail label="Submitted by" value={`${item.contactName}${item.relationship !== "self" ? ` (${relationshipLabel(item.relationship).toLowerCase()})` : ""}`} />
-                    <Detail label="For" value={item.studentName ?? item.contactName} />
+                    <Detail label="Submitted by" value={`${item.contactName ?? "Name not given"}${item.relationship !== "self" ? ` (${relationshipLabel(item.relationship).toLowerCase()})` : ""}`} />
+                    <Detail label="For" value={item.studentName ?? item.contactName ?? "Name not given"} />
                     <Detail label="Phone" value={item.contactPhone ? formatPhone(item.contactPhone) : "—"} />
                     <Detail label="Email" value={item.contactEmail ?? "—"} />
                     {item.message ? <Detail label="Message" value={item.message} wide /> : null}
@@ -749,7 +794,10 @@ function Enquiries({ submissions, reference, now }: { submissions: CaseInfo["sub
                     ) : (
                       <Detail label="Entered by" value={`${item.enteredBy ?? "A teammate"} · ${intentLabel(item.channel)}`} />
                     )}
-                    <Detail label="Consent" value={item.consent == null ? "Not recorded" : item.consent ? "Given" : "Not given"} />
+                    <Detail
+                      label="Notice and consent (as sent)"
+                      value={`${item.consent == null ? "No record sent" : item.consent ? "Given" : "Not given"}${item.consentVersion ? ` · ${item.consentVersion}` : ""}`}
+                    />
                     {Object.entries(item.attribution).map(([key, value]) => (
                       <Detail key={key} label={ATTRIBUTION_LABELS[key] ?? key} value={value} wide={key === "page_url" || key === "referrer" || value.length > 24} />
                     ))}
@@ -793,7 +841,7 @@ export function LeadSkeleton() {
       <LeadBarFlag />
       <div className="fixed inset-x-0 bottom-0 z-30 mx-auto h-16 border-t border-line bg-card sm:max-w-[40rem] sm:border-x lg:hidden" aria-hidden="true" />
       <p className="sr-only" role="status">
-        Loading lead…
+        Loading case…
       </p>
     </div>
   );

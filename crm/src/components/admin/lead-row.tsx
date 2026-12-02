@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { ContactIcons } from "@/components/admin/channel-link";
 import { ClaimButton } from "@/components/admin/claim-button";
-import { Dot, OwnerAvatar, ReviewTag, StageTag, toneText } from "@/components/admin/ui";
+import { Dot, DuplicateTag, IncompleteTag, OwnerAvatar, StageTag, toneText } from "@/components/admin/ui";
 import type { LeadListRow } from "@/lib/crm/data";
 import { TEAM_SHORT, programmeLine } from "@/lib/crm/labels";
-import { dueShort, relativeAge, type Tone } from "@/lib/crm/present";
+import { dueShort, relativeAge, responseDeadline, type Tone } from "@/lib/crm/present";
 import { formatIst } from "@/lib/crm/time";
 
 /**
@@ -28,19 +28,24 @@ export function needsFirstCall(lead: Pick<LeadListRow, "status" | "last_contacte
 }
 
 /**
- * One phrase per state, the same wherever a lead appears:
- *   Closed | Form incomplete | Spoke 10h | Tried 3h | Not called · 3h
- * Ages are short ("3h", "2d") and never carry "ago" or a date.
+ * One phrase per state, the same wherever a case appears:
+ *   Closed | Spoke 10h | Tried 3h | Not called · 3h | Call within 4h | 24h passed, not called
+ * Ages are short ("3h", "2d") and never carry "ago" or a date. A case not called yet is measured against the 24-hour
+ * promise (decision Q26): amber while in time, red with the hours left once the deadline is near, red once it is missed.
  */
 export function contactPhrase(lead: LeadListRow, now: Date): { text: string; tone: Tone } {
-  const waitedOverADay = now.getTime() - new Date(lead.completed_at ?? lead.created_at).getTime() > 24 * 3600 * 1000;
-  if (lead.access === "pool") return { text: `Unclaimed · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: waitedOverADay ? "danger" : "warn" };
+  const deadline = responseDeadline(lead.created_at, now);
+  const waiting = (prefix: string) =>
+    deadline.state === "missed"
+      ? { text: `${prefix} · 24h passed`, tone: "danger" as Tone }
+      : deadline.state === "soon"
+        ? { text: `${prefix} · call within ${deadline.hoursLeft}h`, tone: "danger" as Tone }
+        : { text: `${prefix} · ${relativeAge(lead.created_at, now)}`, tone: "warn" as Tone };
+  if (lead.access === "pool") return waiting("Unclaimed");
   if (lead.status === "won" || lead.status === "lost") return { text: "Closed", tone: "neutral" };
   if (lead.reached_at) return { text: `Spoke ${relativeAge(lead.reached_at, now)}`, tone: "ok" };
   if (lead.last_contacted_at) return { text: `Tried ${relativeAge(lead.last_contacted_at, now)}`, tone: "neutral" };
-  if (lead.form_status === "incomplete") return { text: "Form incomplete", tone: "neutral" };
-  // Not handled yet: amber when new, red once it has waited more than a day.
-  return { text: `Not called · ${relativeAge(lead.completed_at ?? lead.created_at, now)}`, tone: waitedOverADay ? "danger" : "warn" };
+  return waiting("Not called");
 }
 
 /**
@@ -117,7 +122,8 @@ export function LeadRow({
           <span className="t-secondary truncate text-ink-2">{leadDetail(lead, showTeam)}</span>
           <span className="mt-1 flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] leading-4">
             <StageTag status={lead.status} label={lead.stage_label} />
-            {lead.needs_review ? <ReviewTag /> : null}
+            {lead.incomplete ? <IncompleteTag /> : null}
+            {lead.likely_duplicate ? <DuplicateTag /> : null}
             <span className={`shrink-0 font-medium whitespace-nowrap ${toneText[state.tone]}`}>{state.text}</span>
             {/* A claimable row shows "Unassigned" above its Claim button instead, so the two stay together. */}
             {claimable ? null : (

@@ -9,7 +9,8 @@ import { Field, InputField, inputClass, selectClass, textareaClass } from "@/com
 import { Sheet } from "@/components/admin/sheet";
 import { useToast } from "@/components/admin/toast";
 import { createManualEnquiry, type ManualEnquiryResult } from "@/lib/crm/actions";
-import { CHANNELS, PROGRAMMES } from "@/lib/crm/programmes";
+import { CHANNELS, type Catalogue } from "@/lib/crm/programmes";
+import { PHONE_MESSAGE } from "@/lib/crm/phone";
 
 const TEAM_NAME: Record<string, string> = { dm: "Digital Marketing", sa: "Study Abroad" };
 type StudentRow = { key: number; name: string; program: string; intake: string };
@@ -17,24 +18,26 @@ type StudentRow = { key: number; name: string; program: string; intake: string }
 /**
  * Enquiries that arrive by phone, in person or by any route other than the websites. The person who got in touch is
  * entered once; they can be the student, or a parent (or guardian, sibling) enquiring for one or more students, each
- * with their own course or destination and intake. Saving uses the same matching as website enquiries.
+ * with their own course or destination and intake. Saving uses the same matching as website enquiries. A mobile number
+ * is always needed; without the name or email the enquiry is saved as Incomplete (decision F18).
  */
-export function NewEnquiryButton({ workspace }: { workspace: string | null }) {
+export function NewEnquiryButton({ teams, catalogue }: { teams: string[]; catalogue: Catalogue }) {
   const [open, setOpen] = useState(false);
-  if (!workspace) return null;
+  if (teams.length === 0) return null;
   return (
     <>
       <Button variant="secondary" size="s" onClick={() => setOpen(true)} data-testid="new-enquiry">
         <Plus aria-hidden="true" className="h-4 w-4" />
         New enquiry
       </Button>
-      {open ? <NewEnquirySheet team={workspace} onClose={() => setOpen(false)} /> : null}
+      {open ? <NewEnquirySheet teams={teams} catalogue={catalogue} onClose={() => setOpen(false)} /> : null}
     </>
   );
 }
 
-/** Always saves into the current workspace, shown at the top of the sheet and on the Save button. */
-function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void }) {
+/** Saves into the current workspace (in the combined workspace, the team chosen at the top), shown on the Save button. */
+function NewEnquirySheet({ teams, catalogue, onClose }: { teams: string[]; catalogue: Catalogue; onClose: () => void }) {
+  const [team, setTeam] = useState(teams[0]);
   const router = useRouter();
   const toast = useToast();
   // One ID for this entry, kept until it is saved: pressing Save again cannot create a second copy.
@@ -47,7 +50,7 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
   const [assignToMe, setAssignToMe] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const programmes = PROGRAMMES[team as "dm" | "sa"] ?? [];
+  const programmes = (catalogue[team] ?? []).filter((item) => item.active);
   const programmeLabel = team === "sa" ? "Destination" : "Course";
 
   function update(key: number, patch: Partial<StudentRow>) {
@@ -78,7 +81,7 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
       text: [
         created.length === 1 ? `Enquiry ${created[0].reference} saved.` : `${created.length} enquiries saved.`,
         existing ? `${existing === created.length ? "Added to the open case" : `${existing} added to open cases`}.` : "",
-        flagged ? "Flagged for review: the details match someone else." : "",
+        flagged ? "Labelled Likely Duplicate: the details match someone else. Nothing was merged." : "",
       ].filter(Boolean).join(" "),
       tone: flagged ? "error" : "ok",
     });
@@ -107,11 +110,25 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
           void save(event.currentTarget);
         }}
       >
-        <p className="flex items-center gap-2 rounded-lg border border-line-strong bg-sidebar px-3 py-2 text-[14px] leading-5 text-ink" data-testid="enquiry-workspace">
-          <span className="text-ink-2">Saving to</span>
-          <strong className="font-semibold">{TEAM_NAME[team] ?? team}</strong>
-          <span className="text-ink-3">· switch workspace to save elsewhere</span>
-        </p>
+        {teams.length > 1 ? (
+          <ChoiceGroup
+            legend="Team"
+            name="team-choice"
+            columns={2}
+            options={teams.map((item) => ({ value: item, label: TEAM_NAME[item] ?? item }))}
+            value={team}
+            onChange={(value) => {
+              setTeam(value);
+              setStudents((rows) => rows.map((row) => ({ ...row, program: "" })));
+            }}
+          />
+        ) : (
+          <p className="flex items-center gap-2 rounded-lg border border-line-strong bg-sidebar px-3 py-2 text-[14px] leading-5 text-ink" data-testid="enquiry-workspace">
+            <span className="text-ink-2">Saving to</span>
+            <strong className="font-semibold">{TEAM_NAME[team] ?? team}</strong>
+            <span className="text-ink-3">· switch workspace to save elsewhere</span>
+          </p>
+        )}
         <Field label="How did they get in touch?">
           {(control) => (
             <select value={channel} onChange={(event) => setChannel(event.currentTarget.value)} className={selectClass} {...control}>
@@ -126,11 +143,12 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
 
         <fieldset className="grid gap-3">
           <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Who got in touch</legend>
-          <InputField name="contactName" label="Name" required autoComplete="off" />
           <div className="grid gap-3 sm:grid-cols-2">
-            <InputField name="contactPhone" label="Mobile" inputMode="tel" autoComplete="off" hint="Outside India, start with +. Mobile or email is required." />
+            <InputField name="contactPhone" label="Mobile (required)" inputMode="tel" autoComplete="off" required hint={PHONE_MESSAGE} />
             <InputField name="contactEmail" label="Email" type="email" autoComplete="off" />
           </div>
+          <InputField name="contactName" label="Name" autoComplete="off" />
+          <p className="text-[12px] leading-4 text-ink-3">Only the mobile number is needed to save it. Without the name or email it is labelled Incomplete until its owner adds them.</p>
         </fieldset>
 
         <ChoiceGroup legend="The enquiry is for" name="for-whom" columns={2} options={[{ value: "self", label: "Themselves" }, { value: "other", label: "Someone else" }]} value={forWhom} onChange={(value) => setForWhom(value === "other" ? "other" : "self")} />
@@ -167,7 +185,9 @@ function NewEnquirySheet({ team, onClose }: { team: string; onClose: () => void 
                     </select>
                   )}
                 </Field>
-                <Field label="Intake" hint="e.g. Sep 2027">{(control) => <input value={row.intake} maxLength={40} onChange={(event) => update(row.key, { intake: event.currentTarget.value })} className={inputClass} autoComplete="off" {...control} />}</Field>
+                <Field label="Intake" hint="Month and year, once agreed. Optional.">
+                  {(control) => <input type="month" value={row.intake} onChange={(event) => update(row.key, { intake: event.currentTarget.value })} className={inputClass} {...control} />}
+                </Field>
               </div>
               {forWhom === "other" && students.length > 1 ? (
                 <div>

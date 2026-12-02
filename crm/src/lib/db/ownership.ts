@@ -81,12 +81,14 @@ export type LookupResult = {
   programme: string | null;
   source: string | null;
   utmSource: string | null;
-  formStatus: string | null;
+  incomplete: boolean | null;
   createdAt: string | null;
-  completedAt: string | null;
 };
 
-/** Exact, complete number only; rate-limited and logged in the database. */
+/**
+ * Exact, complete Indian mobile number only; rate-limited and logged in the database. Finds the person's own case, an
+ * unclaimed enquiry, or (for someone who sees the team's cases) any case, so the result opens at their own access level (D30).
+ */
 export async function phoneLookup(actorId: string, phone: string): Promise<LookupResult> {
   const rows = await query<{
     o_outcome: LookupResult["outcome"];
@@ -95,10 +97,9 @@ export async function phoneLookup(actorId: string, phone: string): Promise<Looku
     o_programme: string | null;
     o_source: string | null;
     o_utm_source: string | null;
-    o_form_status: string | null;
+    o_incomplete: boolean | null;
     o_created_at: string | Date | null;
-    o_completed_at: string | Date | null;
-  }>(`select o_outcome, o_lead::text, o_reference, o_programme, o_source, o_utm_source, o_form_status, o_created_at, o_completed_at from crm_phone_lookup($1::uuid, $2)`, [actorId, phone]);
+  }>(`select o_outcome, o_lead::text, o_reference, o_programme, o_source, o_utm_source, o_incomplete, o_created_at from crm_phone_lookup($1::uuid, $2)`, [actorId, phone]);
   const row = rows[0];
   const iso = (value: string | Date | null | undefined) => (value == null ? null : value instanceof Date ? value.toISOString() : String(value));
   return {
@@ -108,9 +109,8 @@ export async function phoneLookup(actorId: string, phone: string): Promise<Looku
     programme: row?.o_programme ?? null,
     source: row?.o_source ?? null,
     utmSource: row?.o_utm_source ?? null,
-    formStatus: row?.o_form_status ?? null,
+    incomplete: row?.o_incomplete ?? null,
     createdAt: iso(row?.o_created_at),
-    completedAt: iso(row?.o_completed_at),
   };
 }
 
@@ -131,7 +131,7 @@ export type OwnershipRequest = {
   created_at: string;
 };
 
-/** Pending requests a person may decide: all of them for a Founder; for a manager with team.assign, those not from a Founder. */
+/** Pending requests a person may decide: all of them for a Founder; for a Manager with team.assign, those not from a Founder. */
 export async function pendingRequestsFor(actorId: string): Promise<OwnershipRequest[]> {
   const rows = await query<Record<string, unknown>>(
     `with v as (select * from crm_viewer($1::uuid))

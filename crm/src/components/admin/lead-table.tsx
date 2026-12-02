@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, CalendarClock, CalendarDays, CircleDashed, ClockAle
 import { ContactIcons } from "@/components/admin/channel-link";
 import { contactPhrase, leadDetail, leadTitle, needsFirstCall, rowClaimable, rowState } from "@/components/admin/lead-row";
 import { ClaimButton } from "@/components/admin/claim-button";
-import { Dot, OwnerAvatar, ReviewTag, StageTag, toneText } from "@/components/admin/ui";
+import { Dot, DuplicateTag, IncompleteTag, OwnerAvatar, StageTag, toneText } from "@/components/admin/ui";
 import type { LeadListRow } from "@/lib/crm/data";
 import { programmeLine } from "@/lib/crm/labels";
 import { dueShort, relativeAge } from "@/lib/crm/present";
@@ -64,7 +64,8 @@ export function LeadTable({ rows, now, fromQuery, sort, sortHref, canClaim = fal
                     <span className="min-w-0">
                       <span className="flex min-w-0 items-center gap-2">
                         <span className="truncate text-[14px] leading-5 font-semibold">{leadTitle(lead)}</span>
-                        {lead.needs_review ? <ReviewTag /> : null}
+                        {lead.incomplete ? <IncompleteTag /> : null}
+                        {lead.likely_duplicate ? <DuplicateTag /> : null}
                       </span>
                       <span className="block truncate text-[12px] leading-4 text-ink-2">{leadDetail(lead, showTeam)}</span>
                     </span>

@@ -11,7 +11,7 @@ const format = (iso: string) => `<${iso}>`;
 
 test("stage changes read as a sentence with both stages", () => {
   const line = describeActivity({ ...base, activity_type: "status_changed", previous_value: "new", new_value: "contacting" }, names, format);
-  assert.equal(line.text, "Asha moved the stage from New to Contacted");
+  assert.equal(line.text, "Asha moved the stage from Not contacted yet to Contacted");
   assert.equal(line.tone, "state");
 });
 
@@ -49,7 +49,7 @@ test("an undone stage change reads as an undo, never as a note", () => {
     assert.equal(line.text, "Asha undid the stage change (back to Contacted)");
     assert.equal(line.detail, null);
   }
-  assert.equal(describeActivity({ ...base, activity_type: "lead_reopened", new_value: "new", note: "[undo]" }, names, format).text, "Asha undid the stage change (back to New)");
+  assert.equal(describeActivity({ ...base, activity_type: "lead_reopened", new_value: "new", note: "[undo]" }, names, format).text, "Asha undid the stage change (back to Not contacted yet)");
 });
 
 test("case events use plain words", () => {

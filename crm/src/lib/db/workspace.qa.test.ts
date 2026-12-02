@@ -53,7 +53,7 @@ describe("workspaces", { skip: !enabled }, () => {
   test("a founder works in one workspace at a time; the lists, Today, Follow-ups and export follow it", async () => {
     assert.equal(await onboarding.setWorkspaceRecord(P.founder, "sa"), "saved");
     const viewer = await data.loadViewer(P.founder);
-    assert.deepEqual([viewer?.workspace, viewer?.workspaces], ["sa", ["dm", "sa"]]);
+    assert.deepEqual([viewer?.workspace, viewer?.workspaces], ["sa", ["all", "dm", "sa"]], "someone in both teams also has the combined workspace");
     const filters = data.normaliseLeadFilters({ q: RUN });
     const inSa = ids((await data.listLeads(filters, P.founder, data.CURRENT_WORKSPACE)).rows);
     assert.ok(inSa.includes(cases.sa) && !inSa.includes(cases.dm));

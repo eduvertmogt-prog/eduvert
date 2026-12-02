@@ -47,7 +47,6 @@ function sql<T extends Record<string, unknown> = Record<string, unknown>>(text: 
 type LeadOptions = {
   assignedTo?: string | null;
   status?: string;
-  formStatus?: "complete" | "incomplete";
   lostReason?: string | null;
   closedAt?: string | null;
 };
@@ -57,12 +56,12 @@ async function makeLead(options: LeadOptions = {}): Promise<string> {
   const status = options.status ?? "new";
   const rows = await sql<{ id: string }>(
     `insert into leads (
-       team_id, submission_id, reference, full_name, whatsapp_number, program_kind, program, program_label, intake,
-       form_status, completed_at, status, assigned_to, lost_reason, closed_at
+       team_id, submission_id, reference, full_name, whatsapp_number, program_kind, program, program_label, intake_month,
+       status, assigned_to, lost_reason, closed_at
      )
      values (
-       'dm', gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $1, $2, 'course', 'seo-course', 'QA SEO Course', 'Jan 2027',
-       'complete', now(), $3::lead_status, $4::uuid, $5, $6::timestamptz
+       'dm', gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $1, $2, 'course', 'seo-course', 'QA SEO Course', '2027-01-01',
+       $3::lead_status, $4::uuid, $5, $6::timestamptz
      )
      returning id::text`,
     [`QA Auto ${digits}`, `+91900000${digits}`, status, options.assignedTo ?? null, options.lostReason ?? null, options.closedAt ?? null],
@@ -84,9 +83,8 @@ async function fuVersion(followUpId: string): Promise<string> {
 
 async function leadRow(leadId: string) {
   const rows = await sql<Record<string, string | null>>(
-    `select status::text, lead_quality::text, assigned_to::text, last_contacted_at::text, closed_at::text, lost_reason,
-            deal_value::text, qualified_at::text, revenue_received::text, revenue_currency, paid_at::text, won_by::text,
-            updated_at::text as version
+    `select status::text, stage_key, assigned_to::text, last_contacted_at::text, closed_at::text, lost_reason,
+            qualified_at::text, updated_at::text as version
      from leads where id = $1::uuid`,
     [leadId],
   );
@@ -127,6 +125,19 @@ async function rejects(promise: Promise<unknown>, kind: "write" | "conflict", me
 
 const FUTURE = () => new Date(Date.now() + 36 * 3600 * 1000).toISOString();
 
+/**
+ * A follow-up that is already overdue. New follow-ups can't be set in the past (decision D23), so the test writes the row as
+ * if it had been scheduled earlier and the time had passed, with its timeline line.
+ */
+async function overdueFollowUp(leadId: string, ownerId: string, dueAt: string, note: string): Promise<{ followUpId: string; followUpVersion: string }> {
+  const rows = await sql<{ id: string; v: string }>(
+    `insert into follow_ups (lead_id, assigned_to, due_at, note) values ($1::uuid, $2::uuid, $3::timestamptz, $4) returning id::text, updated_at::text as v`,
+    [leadId, ownerId, dueAt, note],
+  );
+  await sql(`insert into lead_activities (lead_id, actor_user_id, activity_type, new_value, note) values ($1::uuid, $2::uuid, 'follow_up_scheduled', $3, $4)`, [leadId, ownerId, dueAt, note]);
+  return { followUpId: rows[0].id, followUpVersion: rows[0].v };
+}
+
 describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   before(async () => {
     c = await import("@/lib/db/client");
@@ -164,8 +175,8 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     // Associate B cannot see Associate A's lead at all: every refusal reads like a missing record and never names the owner.
     const permission = /^(Lead not found\.|This follow-up no longer exists\.)$/;
 
-    await rejects(w.changeStatusRecord({ leadId: id, actor: salesB, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v }), "write", permission);
-    await rejects(w.setQualityRecord({ leadId: id, quality: "hot", actor: salesB, expectedVersion: v }), "write", permission);
+    await rejects(w.changeStatusRecord({ leadId: id, actor: salesB, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: v }), "write", permission);
+    await rejects(w.qualifyLeadRecord({ leadId: id, actor: salesB, note: "", expectedVersion: v }), "write", permission);
     await rejects(w.logContactRecord({ leadId: id, actor: salesB, kind: "spoke_to_prospect", note: "hi", dueAt: null, followUpNote: "" }), "write", permission);
     await rejects(w.addNoteRecord(id, "sneaky note", salesB), "write", permission);
     await rejects(w.scheduleFollowUpRecord({ leadId: id, actor: salesB, assigneeId: null, dueAt: FUTURE(), note: "" }), "write", permission);
@@ -178,23 +189,23 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     assert.equal(await snapshot(id), before, "a rejected write must leave the lead, activities, follow-ups and events untouched");
 
     // The owner can.
-    const owned = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v });
+    const owned = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: v });
     assert.ok(owned.version && owned.version !== v);
     await w.addNoteRecord(id, "owner note", salesA);
     await w.recordChannel(id, salesA, "phone");
     assert.equal(await activityCount(id, "dialler_opened"), 1);
 
-    // A founder can change a lead owned by someone else.
-    const founderChange = await w.setQualityRecord({ leadId: id, quality: "warm", actor: founder, expectedVersion: owned.version });
+    // A founder can change a case owned by someone else.
+    const founderChange = await w.clearQualificationRecord({ leadId: id, actor: founder, note: "", expectedVersion: owned.version });
     assert.ok(founderChange.version);
     await w.addNoteRecord(id, "founder note", founder);
-    assert.equal((await leadRow(id)).lead_quality, "warm");
+    assert.equal((await leadRow(id)).qualified_at, null);
   });
 
   test("an unassigned lead cannot be edited by a team member until claimed; a founder can edit it", async () => {
     const id = await makeLead({ assignedTo: null });
     const before = await snapshot(id);
-    await rejects(w.changeStatusRecord({ leadId: id, actor: salesB, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: await version(id) }), "write", /claim/i);
+    await rejects(w.changeStatusRecord({ leadId: id, actor: salesB, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: await version(id) }), "write", /claim/i);
     await rejects(w.addNoteRecord(id, "n", salesB), "write", /claim/i);
     await rejects(w.logContactRecord({ leadId: id, actor: salesB, kind: "contact_other", note: "", dueAt: null, followUpNote: "" }), "write", /claim/i);
     assert.equal(await snapshot(id), before);
@@ -206,7 +217,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     await w.addNoteRecord(id, "after claim", salesB);
 
     const open = await makeLead({ assignedTo: null });
-    const done = await w.changeStatusRecord({ leadId: open, actor: founder, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: await version(open) });
+    const done = await w.changeStatusRecord({ leadId: open, actor: founder, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: await version(open) });
     assert.ok(done.version);
     assert.equal((await leadRow(open)).status, "contacting");
   });
@@ -232,13 +243,13 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     const before = await snapshot(id);
     // Associate A can no longer see the lead at all.
     await rejects(w.addNoteRecord(id, "late note", salesA), "write", /Lead not found/);
-    await rejects(w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: seenByA }), "write", /Lead not found/);
+    await rejects(w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: seenByA }), "write", /Lead not found/);
     await rejects(w.logContactRecord({ leadId: id, actor: salesA, kind: "no_answer", note: "", dueAt: FUTURE(), followUpNote: "" }), "write", /Lead not found/);
     await rejects(w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: FUTURE(), note: "" }), "write", /Lead not found/);
     assert.equal(await snapshot(id), before);
 
     await w.addNoteRecord(id, "new owner note", salesB);
-    const status = await w.changeStatusRecord({ leadId: id, actor: salesB, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: moved.version as string });
+    const status = await w.changeStatusRecord({ leadId: id, actor: salesB, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: moved.version as string });
     assert.ok(status.version);
 
     // The founder's own reassignment is also version-checked.
@@ -253,9 +264,9 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("same old version twice: the second writer gets a conflict with the saved value and nothing is overwritten", async () => {
     const id = await makeLead({ assignedTo: A_ID });
     const v0 = await version(id);
-    const first = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v0 });
+    const first = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: v0 });
     await assert.rejects(
-      w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v0 }),
+      w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: v0 }),
       (error: unknown) => {
         assert.ok(error instanceof c.CrmConflictError);
         assert.equal(error.field, "status");
@@ -269,41 +280,39 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     assert.equal(await activityCount(id, "status_changed"), 1);
 
     // Review & retry: the fresh version succeeds.
-    const retry = await w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: first.version });
+    const retry = await w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: first.version });
     assert.equal((await leadRow(id)).status, "interested");
     assert.notEqual(retry.version, first.version);
 
-    // Quality is versioned the same way.
+    // Qualification is versioned the same way.
     const q0 = await version(id);
-    const q1 = await w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: q0 });
-    await assert.rejects(w.setQualityRecord({ leadId: id, quality: "cold", actor: salesA, expectedVersion: q0 }), (error: unknown) => {
+    const q1 = await w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: q0 });
+    await assert.rejects(w.clearQualificationRecord({ leadId: id, actor: salesA, note: "", expectedVersion: q0 }), (error: unknown) => {
       assert.ok(error instanceof c.CrmConflictError);
-      assert.equal(error.field, "quality");
-      assert.equal(error.current, "hot");
-      assert.equal(error.attempted, "cold");
+      assert.equal(error.field, "qualification");
       return true;
     });
-    assert.equal((await leadRow(id)).lead_quality, "hot");
+    assert.ok((await leadRow(id)).qualified_at);
     assert.ok(q1.version);
   });
 
   test("a conflict always reports the value that is stored, and names what changed when the attempted field did not", async () => {
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
     const stale = await version(id);
-    // Someone else changes only the quality: the stage is still Contacting, but the version moved on.
-    await w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: stale });
+    // Someone else changes only the qualification: the stage is still Contacting, but the version moved on.
+    await w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: stale });
     const stored1 = (await leadRow(id)).status;
-    await assert.rejects(w.changeStatusRecord({ leadId: id, actor: founder, status: "proposal_sent", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: stale }), (error: unknown) => {
+    await assert.rejects(w.changeStatusRecord({ leadId: id, actor: founder, status: "proposal_sent", note: "", closedAt: null, lostReason: "", expectedVersion: stale }), (error: unknown) => {
       assert.ok(error instanceof c.CrmConflictError);
       assert.equal(error.current, stored1);
-      assert.match(error.summary ?? "", /set quality to Hot/);
+      assert.match(error.summary ?? "", /marked the case as qualified/);
       return true;
     });
     // Then the stage itself changes. The same stale version now reports the new stored stage.
-    await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: await version(id) });
+    await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: await version(id) });
     const stored2 = (await leadRow(id)).status;
     assert.equal(stored2, "interested");
-    await assert.rejects(w.changeStatusRecord({ leadId: id, actor: founder, status: "proposal_sent", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: stale }), (error: unknown) => {
+    await assert.rejects(w.changeStatusRecord({ leadId: id, actor: founder, status: "proposal_sent", note: "", closedAt: null, lostReason: "", expectedVersion: stale }), (error: unknown) => {
       assert.ok(error instanceof c.CrmConflictError);
       assert.equal(error.current, stored2);
       assert.equal(error.attempted, "proposal_sent");
@@ -316,8 +325,8 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     const id = await makeLead({ assignedTo: A_ID });
     const v0 = await version(id);
     const results = await Promise.allSettled([
-      w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v0 }),
-      w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v0 }),
+      w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: v0 }),
+      w.changeStatusRecord({ leadId: id, actor: founder, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: v0 }),
     ]);
     assert.equal(results.filter((item) => item.status === "fulfilled").length, 1);
     const failed = results.find((item): item is PromiseRejectedResult => item.status === "rejected");
@@ -328,12 +337,12 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("retrying with the fresh version rechecks permission", async () => {
     const id = await makeLead({ assignedTo: A_ID });
     const v0 = await version(id);
-    const first = await w.changeStatusRecord({ leadId: id, actor: founder, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: v0 });
-    await rejects(w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: v0 }), "conflict");
+    const first = await w.changeStatusRecord({ leadId: id, actor: founder, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: v0 });
+    await rejects(w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: v0 }), "conflict");
     // While A reviews the conflict panel, the founder reassigns the lead.
     const moved = await own.assignLeadRecord({ leadId: id, actorId: FOUNDER_ID, targetId: B_ID, reason: "workload", note: "", expectedVersion: first.version, requestId: null });
     const before = await snapshot(id);
-    await rejects(w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: moved.version as string }), "write", /Lead not found/);
+    await rejects(w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: moved.version as string }), "write", /Lead not found/);
     assert.equal(await snapshot(id), before);
   });
 
@@ -372,7 +381,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("a stage change inside the outcome write is version-checked: on conflict no call, follow-up or contact time is saved", async () => {
     const id = await makeLead({ assignedTo: A_ID });
     const v0 = await version(id);
-    await w.setQualityRecord({ leadId: id, quality: "warm", actor: salesA, expectedVersion: v0 });
+    await w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: v0 });
     const before = await snapshot(id);
     await assert.rejects(
       w.logContactRecord({ leadId: id, actor: salesA, kind: "no_answer", note: "", dueAt: FUTURE(), followUpNote: "", status: "contacting", expectedVersion: v0 }),
@@ -488,7 +497,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
 
     // With the explicit option (Log & done, or the lead page's tick-box): the old follow-up completes, the new one is pending.
     const ticked = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const old = await w.scheduleFollowUpRecord({ leadId: ticked, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    const old = await overdueFollowUp(ticked, A_ID, PAST, "overdue");
     assert.equal((await data.dashboardData("mine", A_ID)).attentionCounts.overdue, baseline + 1);
     const result = await w.logContactRecord({ leadId: ticked, actor: salesA, kind: "no_answer", note: "rang", dueAt: FUTURE(), followUpNote: "rang", completeFollowUp: { id: old.followUpId, version: old.followUpVersion } });
     assert.equal(result.completedFollowUp, true);
@@ -501,7 +510,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
 
     // A stale follow-up version refuses the whole thing: the call is not logged and nothing is completed.
     const stale = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const staleOld = await w.scheduleFollowUpRecord({ leadId: stale, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    const staleOld = await overdueFollowUp(stale, A_ID, PAST, "overdue");
     const before = await snapshot(stale);
     await rejects(w.logContactRecord({ leadId: stale, actor: salesA, kind: "spoke_to_prospect", note: "x", dueAt: null, followUpNote: "", completeFollowUp: { id: staleOld.followUpId, version: "2020-01-01 00:00:00+00" } }), "conflict");
     assert.equal(await snapshot(stale), before);
@@ -518,7 +527,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("a logged call outcome completes the lead's due-today and overdue follow-ups; a future one stays open", async () => {
     const PAST = new Date(Date.now() - 2 * 86400_000).toISOString();
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const overdue = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    const overdue = await overdueFollowUp(id, A_ID, PAST, "overdue");
     const today = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: await laterToday(), note: "today" });
     const future = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: FUTURE(), note: "future" });
 
@@ -537,7 +546,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("tapping Call or WhatsApp records the channel but never completes a follow-up", async () => {
     const PAST = new Date(Date.now() - 86400_000).toISOString();
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    await overdueFollowUp(id, A_ID, PAST, "overdue");
     await w.recordChannel(id, salesA, "phone");
     await w.recordChannel(id, salesA, "whatsapp");
     const rows = await followUps(id);
@@ -550,8 +559,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     const PAST = new Date(Date.now() - 86400_000).toISOString();
     const baseline = (await data.dashboardData("mine", A_ID)).attentionCounts.overdue;
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const old = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
-    const quality = (await leadRow(id)).lead_quality;
+    const old = await overdueFollowUp(id, A_ID, PAST, "overdue");
 
     // Several unanswered calls in a row: each one closes the due follow-up and leaves exactly one new pending one.
     const dueToday = await laterToday();
@@ -567,7 +575,6 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     assert.equal(await activityCount(id, "follow_up_scheduled"), 5, "the original plus one per No answer");
     const lead = await leadRow(id);
     assert.equal(lead.status, "contacting", "No answer never marks the lead Lost");
-    assert.equal(lead.lead_quality, quality, "No answer never changes quality or qualification");
     assert.equal(lead.closed_at, null);
     assert.equal(lead.qualified_at, null);
     assert.equal(await activityCount(id, "deal_lost"), 0);
@@ -577,7 +584,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("No answer that cannot create its new follow-up writes nothing: the old follow-up stays open and the lead keeps its next step", async () => {
     const PAST = new Date(Date.now() - 86400_000).toISOString();
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const old = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    const old = await overdueFollowUp(id, A_ID, PAST, "overdue");
     const before = await snapshot(id);
 
     // The new follow-up cannot be assigned (unknown teammate), no time was chosen, a teammate does not own the lead,
@@ -595,7 +602,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
   test("a follow-up moved to a later day just before the call is not closed by it", async () => {
     const PAST = new Date(Date.now() - 86400_000).toISOString();
     const id = await makeLead({ assignedTo: A_ID, status: "contacting" });
-    const scheduled = await w.scheduleFollowUpRecord({ leadId: id, actor: salesA, assigneeId: null, dueAt: PAST, note: "overdue" });
+    const scheduled = await overdueFollowUp(id, A_ID, PAST, "overdue");
     await w.rescheduleFollowUpRecord({ followUpId: scheduled.followUpId, dueAt: FUTURE(), note: "", actor: founder, expectedVersion: scheduled.followUpVersion });
     const result = await w.logContactRecord({ leadId: id, actor: salesA, kind: "spoke_to_prospect", note: "", dueAt: null, followUpNote: "" });
     assert.equal(result.completedCount, 0);
@@ -615,7 +622,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     const second = await w.logContactRecord({ leadId: closed, actor: salesA, kind: "no_answer", note: "", dueAt: FUTURE(), followUpNote: "" });
     await w.completeFollowUpRecord({ followUpId: second.followUpId as string, actor: salesA, expectedVersion: second.followUpVersion as string });
     assert.equal((await data.dashboardData("mine", A_ID)).attentionCounts.no_answer, baseline + 1);
-    await w.changeStatusRecord({ leadId: closed, actor: salesA, status: "lost", note: "", dealValue: null, closedAt: null, lostReason: "no budget", expectedVersion: await version(closed) });
+    await w.changeStatusRecord({ leadId: closed, actor: salesA, status: "lost", note: "", closedAt: null, lostReason: "Not interested", expectedVersion: await version(closed) });
     assert.equal((await data.dashboardData("mine", A_ID)).attentionCounts.no_answer, baseline);
   });
 
@@ -623,28 +630,28 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
 
   test("undo of a status change uses the returned version; a stale version is a conflict", async () => {
     const id = await makeLead({ assignedTo: A_ID });
-    const changed = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: await version(id) });
+    const changed = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: await version(id) });
     assert.equal(changed.previous.status, "new");
     assert.equal(changed.version, await version(id));
 
-    const undone = await w.changeStatusRecord({ leadId: id, actor: salesA, status: changed.previous.status, note: "Undo", dealValue: null, closedAt: null, lostReason: "", expectedVersion: changed.version });
+    const undone = await w.changeStatusRecord({ leadId: id, actor: salesA, status: changed.previous.status, note: "Undo", closedAt: null, lostReason: "", expectedVersion: changed.version });
     assert.equal((await leadRow(id)).status, "new");
     assert.notEqual(undone.version, changed.version);
 
     // Someone else changes the lead before the undo is pressed.
-    const again = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: undone.version });
-    await w.setQualityRecord({ leadId: id, quality: "hot", actor: founder, expectedVersion: again.version });
-    await rejects(w.changeStatusRecord({ leadId: id, actor: salesA, status: again.previous.status, note: "Undo", dealValue: null, closedAt: null, lostReason: "", expectedVersion: again.version }), "conflict");
+    const again = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: undone.version });
+    await w.qualifyLeadRecord({ leadId: id, actor: founder, note: "", expectedVersion: again.version });
+    await rejects(w.changeStatusRecord({ leadId: id, actor: salesA, status: again.previous.status, note: "Undo", closedAt: null, lostReason: "", expectedVersion: again.version }), "conflict");
     assert.equal((await leadRow(id)).status, "interested");
   });
 
   test("undo of a reopen restores the lost reason and close time", async () => {
     const closedAt = "2026-11-01T09:15:30.123456+00:00";
-    const id = await makeLead({ assignedTo: A_ID, status: "lost", lostReason: "budget too small", closedAt });
+    const id = await makeLead({ assignedTo: A_ID, status: "lost", lostReason: "Other: budget too small", closedAt });
     const original = await leadRow(id);
-    const reopened = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: await version(id) });
+    const reopened = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: await version(id) });
     assert.equal(reopened.previous.status, "lost");
-    assert.equal(reopened.previous.lostReason, "budget too small");
+    assert.equal(reopened.previous.lostReason, "Other: budget too small");
     assert.ok(reopened.previous.closedAt);
     const open = await leadRow(id);
     assert.equal(open.closed_at, null);
@@ -655,7 +662,6 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
       actor: salesA,
       status: "lost",
       note: "Undo",
-      dealValue: null,
       closedAt: reopened.previous.closedAt,
       lostReason: reopened.previous.lostReason ?? "",
       expectedVersion: reopened.version,
@@ -664,19 +670,6 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     assert.equal(restored.status, "lost");
     assert.equal(restored.lost_reason, original.lost_reason);
     assert.equal(restored.closed_at, original.closed_at);
-  });
-
-  test("undo of a quality change works with the returned version and conflicts when stale", async () => {
-    const id = await makeLead({ assignedTo: A_ID });
-    const changed = await w.setQualityRecord({ leadId: id, quality: "hot", actor: salesA, expectedVersion: await version(id) });
-    assert.equal(changed.previous, "unrated");
-    await w.setQualityRecord({ leadId: id, quality: changed.previous, actor: salesA, expectedVersion: changed.version });
-    assert.equal((await leadRow(id)).lead_quality, "unrated");
-
-    const second = await w.setQualityRecord({ leadId: id, quality: "warm", actor: salesA, expectedVersion: await version(id) });
-    await w.changeStatusRecord({ leadId: id, actor: founder, status: "contacting", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: second.version });
-    await rejects(w.setQualityRecord({ leadId: id, quality: second.previous, actor: salesA, expectedVersion: second.version }), "conflict");
-    assert.equal((await leadRow(id)).lead_quality, "warm");
   });
 
   test("follow-up Done can be undone by reopening it with the returned version; a stale version fails", async () => {
@@ -738,7 +731,7 @@ describe("CRM write contracts (QA branch)", { skip: !enabled }, () => {
     await rejects(w.qualifyLeadRecord({ leadId: id, actor: salesB, note: "", expectedVersion: v0 }), "write", /Lead not found/);
     assert.equal((await leadRow(id)).qualified_at, null);
 
-    const bump = await w.setQualityRecord({ leadId: id, quality: "warm", actor: salesA, expectedVersion: v0 });
+    const bump = await w.changeStatusRecord({ leadId: id, actor: salesA, status: "contacting", note: "", closedAt: null, lostReason: "", expectedVersion: v0 });
     await rejects(w.qualifyLeadRecord({ leadId: id, actor: salesA, note: "", expectedVersion: v0 }), "conflict");
     assert.equal((await leadRow(id)).qualified_at, null);
 
