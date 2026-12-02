@@ -109,6 +109,10 @@ describe("invite-only email and password sign-in", () => {
 
     const weak = await api("reset-password", { token, newPassword: "password1234" }, { headers: ip() });
     assert.deepEqual([weak.status, weak.code], [400, "WEAK_PASSWORD"]);
+    // The email rule applies on reset too, not only when joining (decision F09).
+    const withEmail = await api("reset-password", { token, newPassword: `${m.email.split("@")[0]} lantern field` }, { headers: ip() });
+    assert.deepEqual([withEmail.status, withEmail.code], [400, "WEAK_PASSWORD"]);
+    assert.match(withEmail.data.message, /email/);
     assert.equal((await api("reset-password", { token, newPassword: "harbour lantern quiet field" }, { headers: ip() })).status, 200);
     assert.equal(await session(before.cookie), null, "existing sessions were revoked");
     const reused = await api("reset-password", { token, newPassword: "another lantern field walk" }, { headers: ip() });
@@ -140,14 +144,17 @@ describe("invite-only email and password sign-in", () => {
     assert.equal(await mailCount(m.email), 3);
   });
 
-  test("a disabled account is signed out at once, cannot sign in, and is sent no reset link", async () => {
+  test("a disabled account is signed out at once, cannot sign in, and is sent no reset link (F19)", async () => {
     const m = await member("disabled", "copper kettle morning rain");
     const signedIn = await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() });
     assert.equal(await session(signedIn.cookie), m.email);
     assert.equal((await db.query(`select crm_set_member_active($1::uuid, $2::uuid, false) as o`, [m.founder, m.id])).rows[0].o, "saved");
     assert.equal(await session(signedIn.cookie), null);
+    // The right password gets the same answer as a wrong one, so the response never confirms it (decision F19).
     const refused = await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() });
-    assert.deepEqual([refused.status, refused.code], [403, "ACCOUNT_DISABLED"]);
+    const wrong = await api("sign-in/email", { email: m.email, password: "not the password at all" }, { headers: ip() });
+    assert.deepEqual([refused.status, refused.code], [401, "INVALID_EMAIL_OR_PASSWORD"]);
+    assert.deepEqual([refused.status, refused.code, refused.data.message], [wrong.status, wrong.code, wrong.data.message]);
     const before = await mailCount(m.email);
     assert.equal((await api("request-password-reset", { email: m.email, redirectTo: "/admin/reset-password" }, { headers: ip() })).status, 200);
     assert.equal(await mailCount(m.email), before);
@@ -163,12 +170,15 @@ describe("invite-only email and password sign-in", () => {
     assert.equal((await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() })).status, 200, "still able to sign in");
   });
 
-  test("change password needs the current one and signs out other devices", async () => {
+  test("change password needs the current one, keeps the email rule (F09), and signs out other devices", async () => {
     const m = await member("change", "copper kettle morning rain");
     const here = await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() });
     const other = await api("sign-in/email", { email: m.email, password: "copper kettle morning rain" }, { headers: ip() });
     const wrong = await api("change-password", { currentPassword: "not it at all here", newPassword: "harbour lantern quiet field", revokeOtherSessions: true }, { cookie: here.cookie, headers: ip() });
     assert.equal(wrong.status, 400);
+    const withEmail = await api("change-password", { currentPassword: "copper kettle morning rain", newPassword: `${m.email.split("@")[0]} lantern field`, revokeOtherSessions: true }, { cookie: here.cookie, headers: ip() });
+    assert.deepEqual([withEmail.status, withEmail.code], [400, "WEAK_PASSWORD"]);
+    assert.match(withEmail.data.message, /email/);
     const changed = await api("change-password", { currentPassword: "copper kettle morning rain", newPassword: "harbour lantern quiet field", revokeOtherSessions: true }, { cookie: here.cookie, headers: ip() });
     assert.equal(changed.status, 200);
     assert.equal(await session(other.cookie), null, "the other device was signed out");

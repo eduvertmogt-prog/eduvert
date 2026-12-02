@@ -83,3 +83,7 @@ left join lateral (
   where f.lead_id = l.id and f.status = 'pending'
   order by f.due_at limit 1
 ) next_follow on true;
+
+/* Leftover description from the Google sign-in era (F20) ----------------------------------------------------- */
+
+comment on table public.auth_account is 'Sign-in accounts: one password account per person (provider "credential"), created only by accepting an invitation. Password hashes only.';
