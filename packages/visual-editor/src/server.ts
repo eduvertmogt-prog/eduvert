@@ -1,0 +1,653 @@
+import { neon, neonConfig } from "@neondatabase/serverless"
+import { env } from "cloudflare:workers"
+import { cookies } from "next/headers"
+import { conformDoc, DocError, emptyDoc, upgradeDoc, validateDoc, type DocRules, type PageDoc, type SectionRef } from "./schema"
+import { SITE, SITE_RULES } from "../site"
+
+/**
+ * Visual editor, server side. Shared by both sites (packages/visual-editor).
+ *
+ * Documents have keys: "page:/path" for a page (coded, built from sections, or a blog post) and "template:<name>" for
+ * the shared design of a template used by many pages (each page keeps its own content in its "page:" document).
+ *
+ * Storage (all on free plans):
+ * - Postgres (Neon in production): staff and their CMS permissions, sessions, each document's draft, every saved
+ *   version, publish checks, page records, uploaded-file records. Only staff actions touch it.
+ * - Workers KV (`VE_PUBLISHED`): the published copy of each document. A visitor's page view reads only this.
+ *   Publishing writes it; unpublishing deletes it.
+ * - R2 (`VE_MEDIA`): uploaded images, served from /media/… with long cache headers.
+ *
+ * Access: drafts, previews, checks and every editor action need a signed-in staff session (an HttpOnly cookie with
+ * a random token; only its SHA-256 is stored). Permissions are checked here, on the server, for every action.
+ */
+
+interface KV {
+  get(key: string, type: "json"): Promise<unknown>
+  put(key: string, value: string): Promise<void>
+  delete(key: string): Promise<void>
+}
+interface R2Object {
+  body: ReadableStream
+  httpMetadata?: { contentType?: string }
+  httpEtag: string
+  size: number
+}
+interface R2 {
+  get(key: string): Promise<R2Object | null>
+  put(key: string, value: ArrayBuffer, options: { httpMetadata: { contentType: string } }): Promise<unknown>
+  delete(key: string): Promise<void>
+}
+const bindings = env as unknown as { VE_PUBLISHED?: KV; VE_MEDIA?: R2 }
+
+/* ---------- staff, roles, permissions ---------- */
+
+export type Role = "editor" | "publisher" | "admin"
+export type Capability = "edit" | "publish" | "pages" | "staff"
+const ROLE_CAPS: Record<Role, Capability[]> = {
+  editor: ["edit"],
+  publisher: ["edit", "publish", "pages"],
+  admin: ["edit", "publish", "pages", "staff"],
+}
+export interface Staff {
+  id: string
+  email: string
+  name: string
+  role: Role
+  caps: Capability[]
+  via: "password" | "crm"
+}
+export const can = (staff: Staff | null | undefined, cap: Capability) => Boolean(staff && ROLE_CAPS[staff.role]?.includes(cap))
+/** @deprecated kept for older call sites */
+export const canPublish = (staff: Staff | null) => can(staff, "publish")
+
+const SESSION_COOKIE = "ve_session"
+const SESSION_HOURS = 8
+/** A publish check is only valid for this long, and only for the exact draft revision it checked. */
+const CHECK_VALID_MINUTES = 60
+export const CHECKER_VERSION = 5
+
+export class HttpError extends Error {
+  status: number
+  extra: Record<string, unknown>
+  constructor(status: number, message: string, extra: Record<string, unknown> = {}) {
+    super(message)
+    this.status = status
+    this.extra = extra
+  }
+}
+
+function publishedStore(): KV {
+  if (!bindings.VE_PUBLISHED) throw new HttpError(503, "The live page store (VE_PUBLISHED) is not configured, so nothing was published.")
+  return bindings.VE_PUBLISHED
+}
+
+function sql() {
+  const url = process.env.DATABASE_URL
+  if (!url) throw new Error("DATABASE_URL is not configured.")
+  // Local testing only: a stand-in for Neon in front of a local Postgres.
+  if (process.env.NEON_FETCH_ENDPOINT) neonConfig.fetchEndpoint = process.env.NEON_FETCH_ENDPOINT
+  return neon(url)
+}
+export const query = async <T,>(text: string, params: unknown[] = []) => (await sql().query(text, params)) as T[]
+
+/* ---------- passwords and sessions ---------- */
+
+const encoder = new TextEncoder()
+export const b64 = (bytes: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+const unb64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))
+export const sha256 = async (text: string) => b64(await crypto.subtle.digest("SHA-256", encoder.encode(text)))
+
+const PBKDF2_ITERATIONS = 100_000
+
+async function pbkdf2(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"])
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256))
+}
+
+export async function hashPassword(password: string) {
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  return `pbkdf2-sha256$${PBKDF2_ITERATIONS}$${b64(salt)}$${b64(await pbkdf2(password, salt, PBKDF2_ITERATIONS))}`
+}
+
+async function passwordMatches(password: string, stored: string | null) {
+  if (!stored) return false
+  const [scheme, iterations, salt, hash] = stored.split("$")
+  if (scheme !== "pbkdf2-sha256" || !salt || !hash) return false
+  const actual = await pbkdf2(password, unb64(salt), Number(iterations))
+  const expected = unb64(hash)
+  if (actual.length !== expected.length) return false
+  let diff = 0
+  for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i]
+  return diff === 0
+}
+
+type StaffRow = { id: string; email: string; name: string; role: Role; crm_user_id: string | null }
+const toStaff = (row: StaffRow, via: Staff["via"]): Staff => ({ id: row.id, email: row.email, name: row.name, role: row.role, caps: ROLE_CAPS[row.role] ?? [], via })
+
+export async function createSession(staffId: string, via: Staff["via"]) {
+  const token = b64(crypto.getRandomValues(new Uint8Array(32)))
+  await query(`insert into ve_sessions (token_hash, staff_id, expires_at, via) values ($1, $2, now() + make_interval(hours => $3), $4)`, [await sha256(token), staffId, SESSION_HOURS, via])
+  return token
+}
+
+/**
+ * Local password sign-in (kept for testing). The intended production sign-in is through the CRM (`ve/core/sso.ts`),
+ * which keeps password checking in one place. Same answer for an unknown email, a wrong password and a locked or
+ * disabled account.
+ */
+export async function signIn(email: string, password: string): Promise<{ token: string; staff: Staff } | null> {
+  const [row] = await query<StaffRow & { password_hash: string | null; active: boolean; locked: boolean }>(
+    `select id::text, email, name, role, crm_user_id, password_hash, active, coalesce(locked_until > now(), false) as locked
+       from ve_staff where lower(email) = lower($1)`,
+    [email.trim()],
+  )
+  if (!row || !row.active || row.locked) return null
+  if (!(await passwordMatches(password, row.password_hash))) {
+    await query(
+      `update ve_staff set failed_count = failed_count + 1,
+              locked_until = case when failed_count + 1 >= 5 then now() + interval '15 minutes' else locked_until end
+        where id = $1`,
+      [row.id],
+    )
+    return null
+  }
+  await query(`update ve_staff set failed_count = 0, locked_until = null where id = $1`, [row.id])
+  return { token: await createSession(row.id, "password"), staff: toStaff(row, "password") }
+}
+
+export async function signOut(token: string | undefined) {
+  if (token) await query(`delete from ve_sessions where token_hash = $1`, [await sha256(token)])
+}
+
+export function sessionCookie(token: string, secure: boolean) {
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_HOURS * 3600}${secure ? "; Secure" : ""}`
+}
+export const clearedSessionCookie = `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+
+function tokenFromCookieHeader(header: string | null) {
+  const match = header?.match(/(?:^|;\s*)ve_session=([A-Za-z0-9_-]{20,})/)
+  return match?.[1]
+}
+
+async function staffForToken(token: string | undefined): Promise<Staff | null> {
+  if (!token) return null
+  const [row] = await query<StaffRow & { via: Staff["via"] }>(
+    `select s.id::text, s.email, s.name, s.role, s.crm_user_id, x.via
+       from ve_sessions x join ve_staff s on s.id = x.staff_id
+      where x.token_hash = $1 and x.expires_at > now() and s.active`,
+    [await sha256(token)],
+  )
+  return row ? toStaff(row, row.via) : null
+}
+
+export const staffForRequest = (request: Request) => staffForToken(tokenFromCookieHeader(request.headers.get("cookie")))
+export const tokenForRequest = (request: Request) => tokenFromCookieHeader(request.headers.get("cookie"))
+
+/** For server components (the page itself in edit, check or preview mode). */
+export async function staffFromCookies() {
+  return staffForToken((await cookies()).get(SESSION_COOKIE)?.value)
+}
+
+/* ---------- request guards ---------- */
+
+/** Editor API calls must come from this site's own pages. */
+export function assertSameOrigin(request: Request) {
+  const origin = request.headers.get("origin")
+  if (!origin || origin !== new URL(request.url).origin) throw new HttpError(403, "Requests must come from the editor.")
+}
+
+export async function requireStaff(request: Request, cap: Capability | boolean = "edit") {
+  const staff = await staffForRequest(request)
+  if (!staff) throw new HttpError(401, "Sign in to the editor.")
+  const needed: Capability = cap === true ? "publish" : cap === false ? "edit" : cap
+  if (!can(staff, needed)) {
+    const what = { edit: "edit pages", publish: "publish", pages: "create or delete pages", staff: "manage editor access" }[needed]
+    throw new HttpError(403, `Your editor role can't ${what}. Ask an editor admin.`)
+  }
+  return staff
+}
+
+export function errorResponse(error: unknown) {
+  if (error instanceof HttpError) return Response.json({ error: error.message, ...error.extra }, { status: error.status })
+  if (error instanceof DocError) return Response.json({ error: "Some changes are not allowed.", problems: error.problems }, { status: 422 })
+  console.error("[ve]", error)
+  return Response.json({ error: "Something went wrong. Nothing was changed." }, { status: 500 })
+}
+
+/* ---------- which documents exist ---------- */
+
+export type DocKind = "fixed" | "template" | "composed" | "post"
+export interface DocInfo {
+  key: string
+  kind: DocKind
+  title: string
+  /** Visitor address (pages); templates list the pages that use them. */
+  path: string | null
+  /** For a page built on a template: the template document key. */
+  template?: string
+  /** Pages that share this template (template documents). */
+  usedBy?: string[]
+  rules: DocRules | undefined
+}
+
+const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,8}$/
+export const pageKey = (path: string) => `page:${path}`
+
+/** A document key from an API request, checked against what exists. */
+export async function docInfo(key: unknown): Promise<DocInfo> {
+  if (typeof key !== "string" || key.length > 200) throw new HttpError(400, "Choose a page.")
+  const fixed = SITE_RULES.docs[key]
+  if (fixed) return { key, ...fixed, rules: fixed.rules }
+  if (key.startsWith("page:")) {
+    const [row] = await query<{ kind: DocKind; title: string; template: string | null }>(
+      `select kind, title, template from ve_pages where path = $1 and kind in ('composed', 'post') and deleted_at is null`,
+      [key],
+    )
+    if (row) {
+      const path = key.slice(5)
+      const rules = row.kind === "composed" ? SITE_RULES.composedRules : SITE_RULES.postRules
+      return { key, kind: row.kind, title: row.title, path, rules, template: row.template ?? undefined }
+    }
+  }
+  throw new HttpError(400, "This page is not set up for the editor.")
+}
+
+export async function listDocs() {
+  const extra = await query<{ path: string; kind: DocKind; title: string; published_at: string | null; draft_rev: number; published_rev: number | null }>(
+    `select path, kind, title, published_at, draft_rev, published_rev from ve_pages where kind in ('composed', 'post') and deleted_at is null order by kind, title`,
+  )
+  const states = await query<{ path: string; draft_rev: number; published_rev: number | null; published_at: string | null }>(
+    `select path, draft_rev, published_rev, published_at from ve_pages`,
+  )
+  const state = new Map(states.map((s) => [s.path, s]))
+  const fixed = Object.entries(SITE_RULES.docs).map(([key, info]) => ({ key, kind: info.kind, title: info.title, path: info.path, group: info.group ?? (info.kind === "template" ? "Shared templates" : "Pages"), ...stateOf(state.get(key)) }))
+  const made = extra.map((r) => ({ key: r.path, kind: r.kind, title: r.title, path: r.path.slice(5), group: r.kind === "post" ? "Blog posts" : "New pages", ...stateOf(r) }))
+  return [...fixed, ...made]
+}
+
+function stateOf(row: { draft_rev: number; published_rev: number | null } | undefined) {
+  if (!row || row.draft_rev === 0) return { status: "untouched" as const }
+  if (row.published_rev === null) return { status: "draft" as const }
+  return { status: row.published_rev === row.draft_rev ? ("live" as const) : ("changed" as const) }
+}
+
+/* ---------- drafts, publishing, history ---------- */
+
+export interface PageState {
+  key: string
+  kind: DocKind
+  title: string
+  path: string | null
+  template?: string
+  usedBy?: string[]
+  draft: PageDoc
+  rev: number
+  draftUpdatedAt: string | null
+  draftUpdatedBy: string | null
+  publishedRev: number | null
+  publishedAt: string | null
+  publishedBy: string | null
+  published: PageDoc | null
+  check: { rev: number; blocking: number; warnings: number; at: string; by: string | null; fresh: boolean } | null
+  /** Edits in the stored draft that the current rules no longer allow (dropped) or that need fixing before saving. */
+  draftNotes: { removed: string[]; problems: string[] }
+}
+
+export async function pageState(info: DocInfo): Promise<PageState> {
+  const [row] = await query<{
+    draft: PageDoc
+    draft_rev: number
+    draft_updated_at: string | null
+    draft_by: string | null
+    published: PageDoc | null
+    published_rev: number | null
+    published_at: string | null
+    published_by: string | null
+  }>(
+    `select p.draft, p.draft_rev, p.draft_updated_at, d.name as draft_by, p.published, p.published_rev, p.published_at, u.name as published_by
+       from ve_pages p left join ve_staff d on d.id = p.draft_updated_by left join ve_staff u on u.id = p.published_by
+      where p.path = $1`,
+    [info.key],
+  )
+  const rev = row?.draft_rev ?? 0
+  const draft = conformed(row?.draft, info.rules)
+  const [check] = await query<{ rev: number; blocking: number; warnings: number; checked_at: string; by: string | null; fresh: boolean }>(
+    `select c.rev, c.blocking, c.warnings, c.checked_at, s.name as by,
+            (c.checked_at > now() - make_interval(mins => $3) and c.checker_version = $4) as fresh
+       from ve_checks c left join ve_staff s on s.id = c.checked_by
+      where c.doc_key = $1 and c.rev = $2 order by c.id desc limit 1`,
+    [info.key, rev, CHECK_VALID_MINUTES, CHECKER_VERSION],
+  )
+  return {
+    key: info.key,
+    kind: info.kind,
+    title: info.title,
+    path: info.path,
+    template: info.template,
+    usedBy: info.usedBy,
+    draft: draft.doc,
+    rev,
+    draftUpdatedAt: row?.draft_updated_at ?? null,
+    draftUpdatedBy: row?.draft_by ?? null,
+    publishedRev: row?.published_rev ?? null,
+    publishedAt: row?.published_at ?? null,
+    publishedBy: row?.published_by ?? null,
+    published: row?.published ? conformed(row.published, info.rules).doc : null,
+    check: check ? { rev: check.rev, blocking: check.blocking, warnings: check.warnings, at: check.checked_at, by: check.by, fresh: check.fresh } : null,
+    draftNotes: { removed: draft.removed, problems: draft.problems },
+  }
+}
+
+/** A stored document under the current rules (see conformDoc). Unreadable documents become empty, never an error. */
+function conformed(stored: unknown, rules: DocRules | undefined): { doc: PageDoc; removed: string[]; problems: string[] } {
+  if (!stored) return { doc: emptyDoc(), removed: [], problems: [] }
+  try {
+    return conformDoc(stored, SITE_RULES.site, rules)
+  } catch (error) {
+    console.error("[ve] stored document unreadable", error)
+    return { doc: emptyDoc(), removed: [], problems: error instanceof DocError ? error.problems : ["The stored document could not be read."] }
+  }
+}
+
+const conflict = (state: PageState) =>
+  new HttpError(409, "Someone else saved this page since you opened it. Reload to see their changes.", { rev: state.rev })
+
+/** Save the draft (validated against the site's rules for this document). `expectedRev` stops silent overwrites. */
+export async function saveDraft(staff: Staff, info: DocInfo, input: unknown, expectedRev: number, kind: "draft" | "restored" = "draft", note: string | null = null) {
+  const doc = validateDoc(input, SITE_RULES.site, info.rules)
+  const rows = await query<{ draft_rev: number }>(
+    `insert into ve_pages (path, kind, title, draft, draft_rev, draft_updated_at, draft_updated_by) values ($1, $2, $3, $4::jsonb, 1, now(), $5)
+     on conflict (path) do update set draft = excluded.draft, draft_rev = ve_pages.draft_rev + 1, draft_updated_at = now(),
+            draft_updated_by = excluded.draft_updated_by
+      where ve_pages.draft_rev = $6
+     returning draft_rev`,
+    [info.key, info.kind, info.title, JSON.stringify(doc), staff.id, expectedRev],
+  )
+  if (!rows[0]) throw conflict(await pageState(info))
+  await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, $2, $3::jsonb, $4, $5, $6)`, [
+    info.key,
+    kind,
+    JSON.stringify(doc),
+    rows[0].draft_rev,
+    staff.id,
+    note,
+  ])
+  return pageState(info)
+}
+
+/**
+ * Record the result of the publishing checks the editor ran (desktop, tablet and mobile). The checks need a real
+ * browser layout, so they run in the editor; the server then refuses to publish any revision without a passing
+ * result, and re-runs the rule checks itself.
+ */
+export async function recordCheck(staff: Staff, info: DocInfo, rev: number, report: unknown) {
+  const r = report as { version?: unknown; devices?: unknown; issues?: unknown }
+  if (r?.version !== CHECKER_VERSION || !Array.isArray(r.issues) || !Array.isArray(r.devices)) throw new HttpError(400, "Run the checks again (the checker was updated).")
+  const issues = r.issues as { severity?: unknown }[]
+  const blocking = issues.filter((i) => i?.severity === "block").length
+  const warnings = issues.filter((i) => i?.severity === "warn").length
+  const devices = (r.devices as unknown[]).filter((d) => typeof d === "string")
+  if (!["desktop", "tablet", "mobile"].every((d) => devices.includes(d))) throw new HttpError(400, "Checks must cover desktop, tablet and mobile.")
+  const state = await pageState(info)
+  if (state.rev !== rev) throw conflict(state)
+  const body = JSON.stringify(report)
+  if (body.length > 200_000) throw new HttpError(413, "The check report is too large.")
+  await query(
+    `insert into ve_checks (doc_key, rev, blocking, warnings, report, checked_by, checker_version) values ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+    [info.key, rev, blocking, warnings, body, staff.id, CHECKER_VERSION],
+  )
+  return pageState(info)
+}
+
+/** Publish the saved draft: refused unless the exact revision passed the checks. */
+export async function publish(staff: Staff, info: DocInfo, expectedRev: number) {
+  const store = publishedStore()
+  const state = await pageState(info)
+  if (state.rev === 0) throw new HttpError(409, "Save a draft before publishing.")
+  if (state.rev !== expectedRev) throw conflict(state)
+  if (!state.check || state.check.rev !== state.rev || !state.check.fresh) {
+    throw new HttpError(409, "Run the publishing checks on this draft first (Review & publish).", { needsCheck: true })
+  }
+  if (state.check.blocking > 0) {
+    throw new HttpError(409, `This draft has ${state.check.blocking} problem${state.check.blocking === 1 ? "" : "s"} that would break the page. Fix them, then check again.`, { blocked: true })
+  }
+  const doc = validateDoc(state.draft, SITE_RULES.site, info.rules)
+  await query(`update ve_pages set published = $2::jsonb, published_rev = draft_rev, published_at = now(), published_by = $3 where path = $1`, [
+    info.key,
+    JSON.stringify(doc),
+    staff.id,
+  ])
+  await query(`insert into ve_versions (path, kind, doc, rev, created_by) values ($1, 'published', $2::jsonb, $3, $4)`, [info.key, JSON.stringify(doc), state.rev, staff.id])
+  await store.put(info.key, JSON.stringify({ doc, rev: state.rev, at: new Date().toISOString() }))
+  return pageState(info)
+}
+
+/** Take the edits off the live site. Coded pages show their coded version again; built pages and posts go offline. */
+export async function unpublish(staff: Staff, info: DocInfo) {
+  const store = publishedStore()
+  await query(`update ve_pages set published = null, published_rev = null, published_at = null, published_by = null where path = $1`, [info.key])
+  await query(
+    `insert into ve_versions (path, kind, doc, rev, created_by) select $1, 'unpublished', null, coalesce((select draft_rev from ve_pages where path = $1), 0), $2
+      where exists (select 1 from ve_pages where path = $1)`,
+    [info.key, staff.id],
+  )
+  await store.delete(info.key)
+  return pageState(info)
+}
+
+export async function versions(info: DocInfo) {
+  return query<{ id: string; kind: string; rev: number; created_at: string; by: string | null; note: string | null; has_doc: boolean }>(
+    `select v.id::text, v.kind, v.rev, v.created_at, s.name as by, v.note, v.doc is not null as has_doc
+       from ve_versions v left join ve_staff s on s.id = v.created_by
+      where v.path = $1 order by v.id desc limit 200`,
+    [info.key],
+  )
+}
+
+/** Copy an earlier version into the draft. It must pass the checks before it can be published. */
+export async function restore(staff: Staff, info: DocInfo, versionId: string, expectedRev: number) {
+  const [version] = await query<{ doc: PageDoc | null }>(`select doc from ve_versions where id = $1 and path = $2`, [versionId, info.key])
+  if (!version?.doc) throw new HttpError(404, "That version has no content to restore.")
+  // Restored under the current rules: edits on elements that have since been locked are left out.
+  return saveDraft(staff, info, conformed(upgradeDoc(version.doc), info.rules).doc, expectedRev, "restored", `Restored version #${versionId}`)
+}
+
+/* ---------- pages built from the section library, and blog posts ---------- */
+
+export async function createDoc(staff: Staff, kind: "composed" | "post", title: unknown, slug: unknown, sections: SectionRef[] = []) {
+  if (typeof title !== "string" || title.trim().length < 3 || title.length > 90) throw new HttpError(400, "Give the page a title of 3 to 90 characters.")
+  if (typeof slug !== "string" || !SLUG.test(slug)) throw new HttpError(400, "The web address can use lowercase letters, numbers and single hyphens, like summer-offer.")
+  const path = kind === "post" ? `/blog/${slug}` : `${SITE_RULES.composedPrefix}/${slug}`
+  if (SITE_RULES.reservedPaths.some((p) => path === p || path.startsWith(`${p}/`)) || SITE_RULES.docs[pageKey(path)]) throw new HttpError(409, "That address is already used by the site.")
+  const key = pageKey(path)
+  const [existing] = await query<{ path: string }>(`select path from ve_pages where path = $1`, [key])
+  if (existing) throw new HttpError(409, "A page with that address already exists (it may be in the bin).")
+  const doc = validateDoc({ v: 2, elements: {}, sections }, SITE_RULES.site, kind === "composed" ? SITE_RULES.composedRules : SITE_RULES.postRules)
+  await query(
+    `insert into ve_pages (path, kind, title, draft, draft_rev, draft_updated_at, draft_updated_by, created_by) values ($1, $2, $3, $4::jsonb, 1, now(), $5, $5)`,
+    [key, kind, title.trim(), JSON.stringify(doc), staff.id],
+  )
+  await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'draft', $2::jsonb, 1, $3, 'Page created')`, [key, JSON.stringify(doc), staff.id])
+  return docInfo(key)
+}
+
+/** Remove a built page or post. Live pages must be unpublished first, so nothing disappears by accident. */
+export async function deleteDoc(staff: Staff, info: DocInfo) {
+  if (info.kind !== "composed" && info.kind !== "post") throw new HttpError(400, "Only pages and posts made in the editor can be deleted.")
+  const state = await pageState(info)
+  if (state.publishedRev !== null) throw new HttpError(409, "Unpublish this page before deleting it.")
+  await query(`update ve_pages set deleted_at = now(), draft_updated_by = $2 where path = $1`, [info.key, staff.id])
+}
+
+/* ---------- what a page renders ---------- */
+
+/** Published document for visitors: one KV read, no database. Null (the coded page) if nothing is published. */
+export async function publishedDoc(key: string): Promise<PageDoc | null> {
+  try {
+    const stored = (await bindings.VE_PUBLISHED?.get(key, "json")) as { doc?: PageDoc } | null
+    return stored?.doc ? conformDoc(stored.doc, SITE_RULES.site, (await safeRules(key)) ?? undefined).doc : null
+  } catch (error) {
+    // A broken or unreadable published copy must never take the page down: show the coded page instead.
+    console.error("[ve] published document unreadable", key, error)
+    return null
+  }
+}
+
+async function safeRules(key: string) {
+  const fixed = SITE_RULES.docs[key]
+  if (fixed) return fixed.rules
+  if (key.startsWith(`page:${SITE_RULES.composedPrefix}/`)) return SITE_RULES.composedRules
+  if (key.startsWith("page:/blog/")) return SITE_RULES.postRules
+  return undefined
+}
+
+type Params = Record<string, string | string[] | undefined> | undefined
+export type RenderMode = "live" | "edit" | "base" | "check-draft" | "check-live" | "check-base"
+
+/**
+ * The document a page renders:
+ * - visitors (and anyone without a staff session): the published copy;
+ * - `?ve=edit` / `?ve=preview`: the saved draft (staff only);
+ * - `?ve=base`: no edits at all (the editor reads original content from it);
+ * - `?ve=check&src=draft|live|base`: the draft, the live version or the coded page with no edits, with animations
+ *   settled, for the publishing checks and the review.
+ */
+export async function docForKey(key: string, searchParams: Params): Promise<{ doc: PageDoc | null; mode: RenderMode }> {
+  const requested = searchParams?.ve
+  if (typeof requested === "string" && ["edit", "preview", "base", "check"].includes(requested)) {
+    const staff = await staffFromCookies().catch(() => null)
+    if (staff) {
+      if (requested === "base") return { doc: null, mode: "base" }
+      if (requested === "check" && searchParams?.src === "live") return { doc: await publishedDoc(key), mode: "check-live" }
+      if (requested === "check" && searchParams?.src === "base") {
+        // The design before any staff edits. For a coded page that is the page itself; a page built from the library
+        // has no coded version, so its baseline is the same sections with their library defaults (no edits).
+        if (key.startsWith(`page:${SITE_RULES.composedPrefix}/`) || key.startsWith("page:/blog/")) {
+          const [row] = await query<{ draft: PageDoc }>(`select draft from ve_pages where path = $1`, [key])
+          const draft = conformed(row?.draft, (await safeRules(key)) ?? undefined).doc
+          return { doc: { v: 2, elements: {}, sections: draft.sections }, mode: "check-base" }
+        }
+        return { doc: null, mode: "check-base" }
+      }
+      const [row] = await query<{ draft: PageDoc }>(`select draft from ve_pages where path = $1`, [key])
+      return { doc: conformed(row?.draft, (await safeRules(key)) ?? undefined).doc, mode: requested === "check" ? "check-draft" : "edit" }
+    }
+  }
+  return { doc: await publishedDoc(key), mode: "live" }
+}
+
+/** Shorthand for coded pages: the document for a visitor path. */
+export const docForPage = async (path: string, searchParams: Params) => {
+  const { doc, mode } = await docForKey(pageKey(path), searchParams)
+  return { doc, editing: mode !== "live", mode }
+}
+
+/** Page title and description from the published (or, for staff previews, draft) SEO fields. */
+export function seoMetadata(doc: PageDoc | null, fallback: { title: string; description?: string }) {
+  const seo = doc?.seo
+  return {
+    title: seo?.title || fallback.title,
+    description: seo?.description || fallback.description,
+    ...(seo?.image ? { openGraph: { images: [seo.image] } } : {}),
+    ...(seo?.noindex ? { robots: { index: false, follow: false } } : {}),
+  }
+}
+
+/* ---------- media ---------- */
+
+const IMAGE_TYPES: Record<string, { ext: string; magic: (b: Uint8Array) => boolean }> = {
+  "image/jpeg": { ext: "jpg", magic: (b) => b[0] === 0xff && b[1] === 0xd8 },
+  "image/png": { ext: "png", magic: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
+  "image/webp": { ext: "webp", magic: (b) => b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50 },
+  "image/gif": { ext: "gif", magic: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 },
+}
+export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+/** Stores an image in R2. SVG is not accepted (it can carry scripts). */
+export async function storeImage(staff: Staff, file: File, alt = "", size?: { width?: number; height?: number }) {
+  if (!bindings.VE_MEDIA) throw new HttpError(503, "Image storage is not configured.")
+  const type = IMAGE_TYPES[file.type]
+  if (!type) throw new HttpError(415, "Upload a JPEG, PNG, WebP or GIF image.")
+  if (file.size > MAX_UPLOAD_BYTES) throw new HttpError(413, "Images must be 5 MB or smaller.")
+  const bytes = await file.arrayBuffer()
+  if (!type.magic(new Uint8Array(bytes.slice(0, 16)))) throw new HttpError(415, "That file is not the image type it claims to be.")
+  const stem = file.name.toLowerCase().replace(/\.[a-z0-9]+$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "image"
+  const key = `${SITE.key}/${new Date().toISOString().slice(0, 7)}/${b64(crypto.getRandomValues(new Uint8Array(6))).toLowerCase().replace(/[^a-z0-9]/g, "x")}-${stem}.${type.ext}`
+  await bindings.VE_MEDIA.put(key, bytes, { httpMetadata: { contentType: file.type } })
+  await query(`insert into ve_media (key, filename, content_type, bytes, uploaded_by, alt, width, height) values ($1, $2, $3, $4, $5, $6, $7, $8)`, [
+    key,
+    file.name.slice(0, 200),
+    file.type,
+    file.size,
+    staff.id,
+    alt.slice(0, 300),
+    size?.width && size.width < 20000 ? Math.round(size.width) : null,
+    size?.height && size.height < 20000 ? Math.round(size.height) : null,
+  ])
+  return `/media/${key}`
+}
+
+/** Every uploaded image with where it is used (drafts and live copies). */
+export async function listMedia() {
+  const media = await query<{ key: string; filename: string; bytes: number; alt: string; width: number | null; height: number | null; created_at: string; by: string | null }>(
+    `select m.key, m.filename, m.bytes, coalesce(m.alt, '') as alt, m.width, m.height, m.created_at, s.name as by
+       from ve_media m left join ve_staff s on s.id = m.uploaded_by where m.deleted_at is null order by m.created_at desc limit 500`,
+  )
+  const docs = await query<{ path: string; title: string | null; draft: unknown; published: unknown }>(`select path, title, draft, published from ve_pages where deleted_at is null`)
+  return media.map((m) => {
+    const src = `/media/${m.key}`
+    const usedIn = docs.filter((d) => JSON.stringify(d.draft).includes(src) || JSON.stringify(d.published ?? null).includes(src)).map((d) => ({ key: d.path, title: d.title ?? d.path }))
+    return { ...m, src, usedIn }
+  })
+}
+
+export async function updateMediaAlt(key: unknown, alt: unknown) {
+  if (typeof key !== "string" || typeof alt !== "string" || alt.length > 300) throw new HttpError(400, "Alt text of up to 300 characters.")
+  await query(`update ve_media set alt = $2 where key = $1`, [key, alt])
+}
+
+/** Delete an image only when no draft or live page uses it. */
+export async function deleteMedia(key: unknown) {
+  if (typeof key !== "string") throw new HttpError(400, "Choose an image.")
+  const item = (await listMedia()).find((m) => m.key === key)
+  if (!item) throw new HttpError(404, "That image doesn't exist.")
+  if (item.usedIn.length) throw new HttpError(409, `This image is used on ${item.usedIn.map((u) => u.title).join(", ")}. Replace it there first.`)
+  await bindings.VE_MEDIA?.delete(key)
+  await query(`update ve_media set deleted_at = now() where key = $1`, [key])
+}
+
+export async function mediaResponse(key: string) {
+  if (!/^[a-z0-9][a-z0-9/._-]{0,160}$/.test(key) || key.includes("..")) return new Response("Not found", { status: 404 })
+  const object = await bindings.VE_MEDIA?.get(key)
+  if (!object) return new Response("Not found", { status: 404 })
+  return new Response(object.body, {
+    headers: {
+      "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
+      "cache-control": "public, max-age=31536000, immutable",
+      etag: object.httpEtag,
+      "x-content-type-options": "nosniff",
+    },
+  })
+}
+
+/* ---------- editor access (staff admins) ---------- */
+
+export async function listStaff() {
+  return query<{ id: string; email: string; name: string; role: Role; active: boolean; crm_user_id: string | null; has_password: boolean }>(
+    `select id::text, email, name, role, active, crm_user_id, password_hash is not null as has_password from ve_staff order by name`,
+  )
+}
+
+/** Grant or change CMS access for a CRM staff member (by email). Only editor admins can; nobody can demote themself. */
+export async function setStaffAccess(actor: Staff, email: unknown, name: unknown, role: unknown, active: unknown) {
+  if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, "Enter the person's CRM email address.")
+  if (role !== "editor" && role !== "publisher" && role !== "admin") throw new HttpError(400, "Choose editor, publisher or admin.")
+  const [self] = await query<{ id: string }>(`select id::text from ve_staff where lower(email) = lower($1)`, [email])
+  if (self?.id === actor.id && (role !== "admin" || active === false)) throw new HttpError(400, "You can't remove your own admin access.")
+  await query(
+    `insert into ve_staff (email, name, role, active) values ($1, $2, $3, $4)
+     on conflict (lower(email)) do update set role = excluded.role, active = excluded.active, name = coalesce(nullif(excluded.name, ''), ve_staff.name)`,
+    [email.trim().toLowerCase(), typeof name === "string" ? name.trim().slice(0, 80) : "", role, active !== false],
+  )
+  if (active === false) await query(`delete from ve_sessions where staff_id = (select id from ve_staff where lower(email) = lower($1))`, [email])
+}

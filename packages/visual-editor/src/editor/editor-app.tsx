@@ -1,0 +1,1524 @@
+"use client"
+
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { buildCss } from "../css"
+import { DocError, emptyDoc, effectiveRules, ruleFor, validateDoc, type Device, type ListItem, type PageDoc } from "../schema"
+import { CSS_RULES, LIBRARY, SITE, SITE_RULES } from "../../site"
+import { Canvas, friendlyLabel, type GeometryChange } from "./canvas"
+import { runChecks, type CheckReport, type Issue } from "./checker"
+import {
+  addItem,
+  addSection,
+  diffDocs,
+  duplicateItem,
+  editedCount,
+  editedIds,
+  geoOf,
+  moveItem,
+  moveSection,
+  removeItem,
+  removeSection,
+  setContent,
+  setGeo,
+  setSeo,
+} from "./doc-ops"
+import { Inspector, type ElementInfo, type ListActions } from "./inspector"
+import { MediaLibrary } from "./media-library"
+import "./editor.css"
+
+/* ---------- shapes from the API ---------- */
+
+interface Staff {
+  id: string
+  email: string
+  name: string
+  role: "editor" | "publisher" | "admin"
+  caps: ("edit" | "publish" | "pages" | "staff")[]
+  via: "password" | "crm"
+}
+interface PageState {
+  key: string
+  kind: "fixed" | "template" | "composed" | "post"
+  title: string
+  path: string | null
+  draft: PageDoc
+  rev: number
+  draftUpdatedAt: string | null
+  draftUpdatedBy: string | null
+  publishedRev: number | null
+  publishedAt: string | null
+  publishedBy: string | null
+  published: PageDoc | null
+  check: { rev: number; blocking: number; warnings: number; at: string; by: string | null; fresh: boolean } | null
+  draftNotes?: { removed: string[]; problems: string[] }
+}
+interface DocSummary {
+  key: string
+  kind: PageState["kind"]
+  title: string
+  path: string | null
+  group: string
+  status: "untouched" | "draft" | "live" | "changed"
+}
+interface Version {
+  id: string
+  kind: string
+  rev: number
+  created_at: string
+  by: string | null
+  note: string | null
+  has_doc: boolean
+}
+interface Original {
+  text?: string
+  src?: string
+  alt?: string
+  count?: number
+  suffix?: string
+  grouped: boolean
+}
+type View = "desktop" | "tablet" | "mobile"
+
+const VIEW_WIDTH: Record<View, number> = { desktop: SITE.checkWidths.desktop, tablet: SITE.checkWidths.tablet, mobile: SITE.checkWidths.mobile }
+const when = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""
+const KIND_LABEL: Record<string, string> = { draft: "Draft saved", published: "Published", unpublished: "Unpublished", restored: "Restored to draft" }
+
+async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) }, credentials: "same-origin" })
+  const body = (await response.json().catch(() => ({}))) as T & { error?: string; problems?: string[] }
+  if (!response.ok) {
+    const error = new Error([body.error ?? `Request failed (${response.status}).`, ...(body.problems ?? []).slice(0, 4)].join(" ")) as Error & { status?: number }
+    error.status = response.status
+    throw error
+  }
+  return body
+}
+
+/* ---------- sign-in ---------- */
+
+function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
+  const [error, setError] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [crm, setCrm] = useState<{ enabled: boolean; label: string } | null>(null)
+  useEffect(() => {
+    api<{ enabled: boolean; label: string }>("/edit/api/sso").then(setCrm, () => setCrm(null))
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("sso_error")) setError(params.get("sso_error")!)
+  }, [])
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setBusy(true)
+    setError("")
+    try {
+      const { staff } = await api<{ staff: Staff }>("/edit/api/session", { method: "POST", body: JSON.stringify({ email: form.get("email"), password: form.get("password") }) })
+      onSignedIn(staff)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <main className="vex-signin">
+      <div className="vex-signin-card">
+        <p className="vex-brand">{SITE.name}</p>
+        <h1>Website editor</h1>
+        {crm?.enabled ? (
+          <>
+            <a className="vex-btn primary wide" href="/edit/api/sso?start=1">
+              Sign in with your {crm.label} account
+            </a>
+            <p className="vex-muted">Use the same email and password as the CRM. Your editor permissions are set separately by an editor admin.</p>
+          </>
+        ) : null}
+        {error ? (
+          <p className="vex-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <details className="vex-local" open={!crm?.enabled}>
+          <summary>{crm?.enabled ? "Other sign-in (local test accounts)" : "Sign in"}</summary>
+          <form onSubmit={submit}>
+            <label>
+              Email
+              <input name="email" type="email" autoComplete="username" required />
+            </label>
+            <label>
+              Password
+              <input name="password" type="password" autoComplete="current-password" required />
+            </label>
+            <button className="vex-btn" disabled={busy}>
+              {busy ? "Signing in…" : "Sign in"}
+            </button>
+          </form>
+        </details>
+      </div>
+    </main>
+  )
+}
+
+export function EditorApp() {
+  const [staff, setStaff] = useState<Staff | null | undefined>(undefined)
+  useEffect(() => {
+    api<{ staff: Staff | null }>("/edit/api/session").then(({ staff }) => setStaff(staff), () => setStaff(null))
+  }, [])
+  if (staff === undefined) return <main className="vex-loading">Loading the editor…</main>
+  if (!staff) return <SignIn onSignedIn={setStaff} />
+  return <Editor staff={staff} onSignedOut={() => setStaff(null)} />
+}
+
+/* ---------- state banner ---------- */
+
+function stateOf(state: PageState | null, dirty: boolean) {
+  if (!state) return { tone: "info", title: "Loading…", detail: "" }
+  const live = state.publishedRev !== null
+  const built = state.kind === "composed" || state.kind === "post"
+  if (dirty) return { tone: "draft", title: "Unsaved changes", detail: live ? "Visitors still see the live version." : built ? "This page is not live." : "Visitors see the original coded page." }
+  if (!live && state.rev === 0) return { tone: "info", title: "Original page", detail: "No edits. Visitors see the coded page." }
+  if (!live) return built ? { tone: "offline", title: "Not published", detail: "Visitors get “page not found”. Review & publish to put it live." } : { tone: "draft", title: "Draft · not published", detail: "Visitors see the original coded page." }
+  if (state.rev !== state.publishedRev) return { tone: "draft", title: "Live · with unpublished changes", detail: `Live version from ${when(state.publishedAt)}. Your saved draft is not live yet.` }
+  return { tone: "live", title: "Live", detail: `Published ${when(state.publishedAt)} by ${state.publishedBy ?? "staff"}. Visitors see this version.` }
+}
+
+/* ---------- the editor ---------- */
+
+function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
+  const canPublish = staff.caps.includes("publish")
+  const [docs, setDocs] = useState<DocSummary[]>([])
+  const [docKey, setDocKey] = useState<string | null>(null)
+  const [state, setState] = useState<PageState | null>(null)
+  const [doc, setDoc] = useState<PageDoc>(emptyDoc())
+  const [saved, setSaved] = useState<PageDoc>(emptyDoc())
+  const [view, setView] = useState<View>("desktop")
+  const [selected, setSelected] = useState<string | null>(null)
+  const [info, setInfo] = useState<ElementInfo | null>(null)
+  const [past, setPast] = useState<{ doc: PageDoc; label: string; key?: string; at: number }[]>([])
+  const [future, setFuture] = useState<{ doc: PageDoc; label: string }[]>([])
+  const [message, setMessage] = useState<{ text: string; tone: "ok" | "error" | "info" } | null>(null)
+  const [busy, setBusy] = useState("")
+  const [panel, setPanel] = useState<"elements" | "page" | "access">("elements")
+  const [showHistory, setShowHistory] = useState(false)
+  const [versions, setVersions] = useState<Version[]>([])
+  const [frameKey, setFrameKey] = useState(0)
+  const [panelOpen, setPanelOpen] = useState(true)
+  const [stage, setStage] = useState({ width: 1000, height: 700 })
+  const [interact, setInteract] = useState(false)
+  const [nav, setNav] = useState<{ id: string; label: string; kind: string; depth: number; auto: boolean }[]>([])
+  const [filter, setFilter] = useState("")
+  const [review, setReview] = useState(false)
+  const [picker, setPicker] = useState<null | ((src: string, alt: string) => void)>(null)
+  const [newPage, setNewPage] = useState(false)
+
+  const iframe = useRef<HTMLIFrameElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const canvas = useRef<Canvas | null>(null)
+  const docRef = useRef(doc)
+  const stateRef = useRef(state)
+  const viewRef = useRef(view)
+  const originals = useRef<Map<string, Original>>(new Map())
+  const restoreScroll = useRef(0)
+  docRef.current = doc
+  stateRef.current = state
+  viewRef.current = view
+  const device: Device = view === "desktop" ? "desktop" : "mobile"
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+
+  const dirty = useMemo(() => JSON.stringify(doc) !== JSON.stringify(saved), [doc, saved])
+  const say = (text: string, tone: "ok" | "error" | "info" = "info") => setMessage({ text, tone })
+  const rules = useMemo(() => effectiveRules(doc, state ? (SITE_RULES.docs[state.key]?.rules ?? (state.kind === "composed" ? SITE_RULES.composedRules : state.kind === "post" ? SITE_RULES.postRules : undefined)) : undefined, SITE_RULES.site), [doc, state])
+  const rulesRef = useRef(rules)
+  rulesRef.current = rules
+
+  /* ----- documents ----- */
+
+  const loadDocs = useCallback(async () => {
+    const list = (await api<{ docs: DocSummary[] }>("/edit/api/docs")).docs
+    setDocs(list)
+    return list
+  }, [])
+
+  useEffect(() => {
+    loadDocs()
+      .then((list) => {
+        const wanted = new URLSearchParams(window.location.search).get("doc")
+        setDocKey(list.find((d) => d.key === wanted)?.key ?? list.find((d) => d.kind !== "template")?.key ?? list[0]?.key ?? null)
+      })
+      .catch((e) => ((e as { status?: number }).status === 401 ? onSignedOut() : say((e as Error).message, "error")))
+  }, [loadDocs, onSignedOut])
+
+  const loadOriginals = useCallback(async (path: string) => {
+    const html = await fetch(`${path}?ve=base`, { credentials: "same-origin", cache: "no-store" }).then((r) => r.text())
+    const parsed = new DOMParser().parseFromString(html, "text/html")
+    const map = new Map<string, Original>()
+    parsed.querySelectorAll<HTMLElement>("[data-ve]").forEach((el) => {
+      const id = el.dataset.ve!
+      if (map.has(id)) return
+      const img = el.tagName === "IMG" ? (el as HTMLImageElement) : null
+      const isCounter = el.dataset.veKind === "counter"
+      const textual = el.dataset.veKind === "text" || el.dataset.veKind === "button" || el.dataset.veT !== undefined
+      map.set(id, {
+        text: textual ? (el.textContent ?? "").replace(/\s+/g, " ").trim() : undefined,
+        src: img?.getAttribute("src") ?? undefined,
+        alt: img?.getAttribute("alt") ?? undefined,
+        count: isCounter && el.dataset.count ? Number(el.dataset.count) : undefined,
+        suffix: isCounter ? el.dataset.suffix : undefined,
+        grouped: el.dataset.grouped === "true",
+      })
+    })
+    originals.current = map
+  }, [])
+
+  const openDoc = useCallback(
+    async (key: string) => {
+      setBusy("Opening the page…")
+      try {
+        const page = await api<PageState>(`/edit/api/page?key=${encodeURIComponent(key)}`)
+        if (page.path) await loadOriginals(page.path)
+        setState(page)
+        setDoc(page.draft)
+        setSaved(page.draft)
+        setPast([])
+        setFuture([])
+        setSelected(null)
+        setInfo(null)
+        restoreScroll.current = 0
+        touched.current = new Set()
+        setFrameKey((k) => k + 1)
+        const url = new URL(window.location.href)
+        url.searchParams.set("doc", key)
+        window.history.replaceState(null, "", url)
+        const notes = page.draftNotes
+        if (notes?.removed.length)
+          say(
+            `${notes.removed.length} earlier edit${notes.removed.length === 1 ? " was" : "s were"} left out because ${notes.removed.length === 1 ? "that part is" : "those parts are"} now locked (${notes.removed.slice(0, 3).join("; ")}${notes.removed.length > 3 ? "; …" : ""}). Save to keep the draft this way.`,
+            "info",
+          )
+        else if (notes?.problems.length) say(`This draft needs fixing before it can be saved: ${notes.problems.slice(0, 3).join(" ")}`, "error")
+      } catch (e) {
+        if ((e as { status?: number }).status === 401) onSignedOut()
+        else say((e as Error).message, "error")
+      } finally {
+        setBusy("")
+      }
+    },
+    [loadOriginals, onSignedOut],
+  )
+  useEffect(() => {
+    if (docKey) void openDoc(docKey)
+  }, [docKey, openDoc])
+
+  /* ----- applying the document to the canvas ----- */
+
+  /** Elements whose content the editor changed on the canvas (so "use original" can put the coded content back). */
+  const touched = useRef<Set<string>>(new Set())
+  const applyToCanvas = useCallback((next: PageDoc) => {
+    const c = canvas.current
+    if (!c) return
+    c.setCss(buildCss(next, CSS_RULES))
+    for (const [id, original] of originals.current) {
+      const element = next.elements[id]
+      const has = element?.text !== undefined || element?.src !== undefined || element?.count !== undefined || element?.suffix !== undefined || element?.alt !== undefined
+      if (!has && !touched.current.has(id)) continue
+      if (has) touched.current.add(id)
+      else touched.current.delete(id)
+      if (original.count !== undefined) c.setCounter(id, element?.count ?? original.count, element?.suffix ?? original.suffix ?? "", original.grouped)
+      else if (original.src !== undefined) c.setImage(id, element?.src ?? original.src, element?.alt ?? original.alt ?? "")
+      else if (original.text !== undefined) c.setText(id, element?.text ?? original.text)
+    }
+    // Elements added after the page loaded (new list items) have no coded original: show their typed text.
+    for (const [id, element] of Object.entries(next.elements)) if (element.text !== undefined && !originals.current.has(id)) c.setText(id, element.text)
+  }, [])
+  useEffect(() => applyToCanvas(doc), [doc, applyToCanvas])
+
+  /* ----- edits and undo ----- */
+
+  const change = useCallback((next: PageDoc, label: string, mergeKey?: string) => {
+    const current = docRef.current
+    if (JSON.stringify(next) === JSON.stringify(current)) return
+    setPast((stack) => {
+      const last = stack[stack.length - 1]
+      if (mergeKey && last?.key === mergeKey && Date.now() - last.at < 1200) return [...stack.slice(0, -1), { ...last, at: Date.now() }]
+      return [...stack.slice(-99), { doc: current, label, key: mergeKey, at: Date.now() }]
+    })
+    setFuture([])
+    setDoc(next)
+  }, [])
+
+  const undo = useCallback(() => {
+    setPast((stack) => {
+      const last = stack[stack.length - 1]
+      if (!last) return stack
+      setFuture((f) => [...f, { doc: docRef.current, label: last.label }])
+      setDoc(last.doc)
+      say(`Undid: ${last.label}`)
+      return stack.slice(0, -1)
+    })
+  }, [])
+  const redo = useCallback(() => {
+    setFuture((stack) => {
+      const last = stack[stack.length - 1]
+      if (!last) return stack
+      setPast((p) => [...p, { doc: docRef.current, label: last.label, at: 0 }])
+      setDoc(last.doc)
+      say(`Redid: ${last.label}`)
+      return stack.slice(0, -1)
+    })
+  }, [])
+
+  /* ----- saving ----- */
+
+  const reloadFrame = () => {
+    restoreScroll.current = iframe.current?.contentWindow?.scrollY ?? 0
+    setFrameKey((k) => k + 1)
+  }
+
+  const save = useCallback(
+    async (opts: { reload?: boolean; quiet?: boolean } = {}): Promise<PageState | null> => {
+      const current = stateRef.current
+      if (!current) return null
+      if (JSON.stringify(docRef.current) === JSON.stringify(current.draft) && current.rev > 0) return current
+      try {
+        validateDoc(docRef.current, SITE_RULES.site, rulesRef.current)
+      } catch (e) {
+        say((e as DocError).problems?.join(" ") ?? (e as Error).message, "error")
+        return null
+      }
+      setBusy("Saving draft…")
+      try {
+        const next = await api<PageState>("/edit/api/page", { method: "PUT", body: JSON.stringify({ key: current.key, doc: docRef.current, rev: current.rev }) })
+        setState(next)
+        setDoc(next.draft)
+        setSaved(next.draft)
+        if (!opts.quiet) say(`Draft saved at ${when(next.draftUpdatedAt)}. ${next.publishedRev !== null ? "Visitors still see the live version." : "Not published."}`, "ok")
+        if (opts.reload !== false) reloadFrame()
+        void loadDocs()
+        return next
+      } catch (e) {
+        say((e as Error).message, "error")
+        return null
+      } finally {
+        setBusy("")
+      }
+    },
+    [loadDocs],
+  )
+  const saveRef = useRef(save)
+  saveRef.current = save
+
+  /** Structural changes (list items, sections) need the page to render again: save and reload the canvas. */
+  const structural = useCallback(
+    async (next: PageDoc, label: string, select?: string | null) => {
+      change(next, label)
+      docRef.current = next
+      const result = await saveRef.current({ quiet: true })
+      if (result) {
+        say(`${label}. Saved automatically because the page layout changed.`, "ok")
+        if (select !== undefined) setSelected(select)
+      }
+    },
+    [change],
+  )
+
+  const onKey = useCallback(
+    (event: KeyboardEvent) => {
+      const mod = event.metaKey || event.ctrlKey
+      if (!mod) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return
+      const k = event.key.toLowerCase()
+      if (k === "z") {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+      } else if (k === "y") {
+        event.preventDefault()
+        redo()
+      } else if (k === "s") {
+        event.preventDefault()
+        void saveRef.current()
+      }
+    },
+    [undo, redo],
+  )
+  useEffect(() => {
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [onKey])
+
+  /* ----- the canvas ----- */
+
+  const describe = useCallback((id: string | null) => {
+    const facts = id ? canvas.current?.describe(id) : null
+    setInfo(facts ?? null)
+  }, [])
+
+  useEffect(() => {
+    canvas.current = new Canvas(() => iframe.current, {
+      onSelect: (id) => {
+        setSelected(id)
+        describe(id)
+        if (id) {
+          setPanelOpen(true)
+          setPanel("elements")
+        }
+      },
+      onGeometry: (id, g: GeometryChange, final) => {
+        const next = setGeo(docRef.current, id, deviceRef.current, g)
+        if (!final) {
+          canvas.current?.setCss(buildCss(next, CSS_RULES))
+          return
+        }
+        change(next, "Move or resize", `${id}:${deviceRef.current}:geo`)
+        describe(id)
+        window.setTimeout(() => {
+          const covered = canvas.current?.coveredControls(id) ?? []
+          if (!covered.length) setMessage((m) => (m?.text.startsWith("Careful: this now covers") ? null : m))
+          else say(`Careful: this now covers “${covered.slice(0, 2).join("”, “")}” on ${viewRef.current}. Publishing is blocked until the button is clear.`, "error")
+        }, 150)
+      },
+      onText: (id, text) => {
+        const max = canvas.current?.describe(id)?.max
+        change(setContent(docRef.current, id, { text: max ? text.slice(0, max) : text }), "Edit text")
+      },
+      geometryOf: (id) => geoOf(docRef.current, id, deviceRef.current),
+      locked: (id) => {
+        const rule = ruleFor(rulesRef.current.elements, id)
+        return rule?.lock ? { lock: rule.lock, why: rule.why } : null
+      },
+      maxText: (id) => {
+        const rule = ruleFor(rulesRef.current.elements, id)?.text
+        return rule?.max ?? null
+      },
+    })
+    return () => canvas.current?.detach()
+  }, [change, describe])
+
+  useEffect(() => {
+    if (canvas.current) canvas.current.interactive = interact
+  }, [interact])
+
+  const onFrameLoad = useCallback(() => {
+    const c = canvas.current
+    const frameDoc = iframe.current?.contentDocument
+    if (!c || !frameDoc) return
+    c.attach()
+    c.interactive = interact
+    frameDoc.addEventListener("keydown", onKey)
+    applyToCanvas(docRef.current)
+    const items: typeof nav = []
+    frameDoc.querySelectorAll<HTMLElement>("[data-ve]").forEach((el) => {
+      let depth = 0
+      for (let p = el.parentElement?.closest("[data-ve]"); p; p = p.parentElement?.closest("[data-ve]")) depth++
+      items.push({ id: el.dataset.ve!, label: friendlyLabel(el), kind: el.tagName === "IMG" ? "image" : el.dataset.veKind ?? (el.dataset.veT !== undefined ? "text" : "box"), depth, auto: el.dataset.veA !== undefined })
+    })
+    setNav(items)
+    if (restoreScroll.current) iframe.current?.contentWindow?.scrollTo(0, restoreScroll.current)
+    if (selected && c.element(selected)) {
+      c.select(selected)
+      describe(selected)
+    } else if (selected) {
+      setSelected(null)
+      setInfo(null)
+    }
+  }, [applyToCanvas, describe, interact, onKey, selected])
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el) return
+    const observer = new ResizeObserver(() => setStage({ width: el.clientWidth, height: el.clientHeight }))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  const frameWidth = VIEW_WIDTH[view]
+  const scale = Math.min(1, (stage.width - 24) / frameWidth)
+  const frameHeight = view === "mobile" ? Math.min(844, (stage.height - 24) / scale) : Math.max(400, (stage.height - 24) / scale)
+  useEffect(() => {
+    const t = window.setTimeout(() => describe(selected), 350)
+    return () => window.clearTimeout(t)
+  }, [view, selected, describe, doc])
+
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (dirty) event.preventDefault()
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
+  /* ----- list and section actions ----- */
+
+  const currentItems = (listId: string): ListItem[] => {
+    const frameDoc = iframe.current?.contentDocument
+    if (!frameDoc) return []
+    return Array.from(frameDoc.querySelectorAll<HTMLElement>(`[data-ve-list="${CSS.escape(listId)}"][data-ve-item]`)).map((el) =>
+      el.dataset.veVariant ? { key: el.dataset.veItem!, variant: el.dataset.veVariant } : { key: el.dataset.veItem! },
+    )
+  }
+  const itemActions: ListActions | null = info?.item
+    ? {
+        move: (delta) => void structural(moveItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, delta), delta < 0 ? "Moved up" : "Moved down"),
+        remove: () => {
+          if (!window.confirm(`Remove this ${info.item!.itemLabel}? You can undo this, or restore an earlier version.`)) return
+          void structural(removeItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key), `Removed the ${info.item!.itemLabel}`, null)
+        },
+        add: (variant) => {
+          const added = addItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, variant)
+          void structural(added.doc, `Added a ${info.item!.itemLabel}`, null)
+        },
+        duplicate: () => {
+          const frameDoc = iframe.current?.contentDocument
+          const prefix = `${info.item!.listId}.${info.item!.key}.`
+          const texts: Record<string, string> = {}
+          frameDoc?.querySelectorAll<HTMLElement>(`[data-ve^="${CSS.escape(prefix)}"]`).forEach((el) => {
+            const field = el.dataset.ve!.slice(prefix.length)
+            if (!field.includes(".") && (el.dataset.veKind === "text" || el.dataset.veKind === "button")) texts[field] = (el.textContent ?? "").trim()
+          })
+          void structural(duplicateItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, texts).doc, `Duplicated the ${info.item!.itemLabel}`, null)
+        },
+      }
+    : null
+  const addToList = info?.listbox ? (variant?: string) => void structural(addItem(docRef.current, info.listbox!.listId, currentItems(info.listbox!.listId), null, variant).doc, `Added a ${info.listbox!.itemLabel}`, null) : null
+
+  /* ----- publishing ----- */
+
+  const openReview = async () => {
+    const result = await save({ quiet: true })
+    if (result) setReview(true)
+  }
+
+  const unpublish = async () => {
+    if (!state) return
+    const built = state.kind === "composed" || state.kind === "post"
+    if (!window.confirm(built ? "Unpublish? Visitors will get “page not found”. Your draft is kept." : "Unpublish? Visitors will see the original coded page again. Your draft is kept.")) return
+    setBusy("Unpublishing…")
+    try {
+      const next = await api<PageState>("/edit/api/unpublish", { method: "POST", body: JSON.stringify({ key: state.key }) })
+      setState(next)
+      say(built ? "Unpublished. The address now shows “page not found”." : "Unpublished. Visitors see the original page.", "ok")
+      void openHistory()
+      void loadDocs()
+    } catch (e) {
+      say((e as Error).message, "error")
+    } finally {
+      setBusy("")
+    }
+  }
+
+  const openHistory = async () => {
+    if (!state) return
+    setShowHistory(true)
+    try {
+      setVersions((await api<{ versions: Version[] }>(`/edit/api/versions?key=${encodeURIComponent(state.key)}`)).versions)
+    } catch (e) {
+      say((e as Error).message, "error")
+    }
+  }
+
+  const restore = async (version: Version, thenReview: boolean) => {
+    if (!state) return
+    if (dirty && !window.confirm("You have unsaved changes. Restoring replaces them. Continue?")) return
+    setBusy("Restoring…")
+    try {
+      const next = await api<PageState>("/edit/api/restore", { method: "POST", body: JSON.stringify({ key: state.key, versionId: version.id, rev: state.rev }) })
+      setState(next)
+      setDoc(next.draft)
+      setSaved(next.draft)
+      setPast([])
+      setFuture([])
+      say(`Version #${version.id} is now the draft.${thenReview ? " Checking it before publishing…" : " Review & publish when ready."}`, "ok")
+      reloadFrame()
+      void openHistory()
+      if (thenReview) setReview(true)
+    } catch (e) {
+      say((e as Error).message, "error")
+    } finally {
+      setBusy("")
+    }
+  }
+
+  const signOut = async () => {
+    if (dirty && !window.confirm("You have unsaved changes. Sign out anyway?")) return
+    await api("/edit/api/session", { method: "DELETE" }).catch(() => null)
+    onSignedOut()
+  }
+
+  const selectId = (id: string | null) => {
+    setSelected(id)
+    canvas.current?.select(id)
+    describe(id)
+    if (id) canvas.current?.scrollTo(id)
+  }
+
+  const locate = (issue: Issue) => {
+    setReview(false)
+    const target: View = issue.device
+    setView(target)
+    window.setTimeout(() => {
+      if (issue.id && canvas.current?.element(issue.id)) selectId(issue.id)
+      else if (issue.rect) iframe.current?.contentWindow?.scrollTo(0, Math.max(0, issue.rect.y - 120))
+      say(`${issue.label}: ${issue.message} ${issue.fix}`, "error")
+    }, 500)
+  }
+
+  const banner = stateOf(state, dirty)
+  const orphans = useMemo(() => {
+    const present = new Set(nav.map((n) => n.id))
+    return Object.keys(doc.elements).filter((id) => !present.has(id))
+  }, [doc, nav])
+  const shownNav = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    return nav.filter((n) => (q ? n.label.toLowerCase().includes(q) : !n.auto || n.kind === "text" || n.kind === "image")).slice(0, 400)
+  }, [nav, filter])
+  const groups = useMemo(() => {
+    const out = new Map<string, DocSummary[]>()
+    for (const d of docs) out.set(d.group, [...(out.get(d.group) ?? []), d])
+    return out
+  }, [docs])
+
+  return (
+    <div className={`vex-app${panelOpen ? "" : " panel-closed"}`}>
+      <header className="vex-bar">
+        <div className="vex-bar-group">
+          <span className="vex-logo" title={SITE.name}>
+            {SITE.key.toUpperCase()}
+          </span>
+          <select className="vex-select dark" value={docKey ?? ""} onChange={(e) => (!dirty || window.confirm("Leave without saving?")) && setDocKey(e.target.value)} aria-label="Page">
+            {[...groups.entries()].map(([group, list]) => (
+              <optgroup key={group} label={group}>
+                {list.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.title}
+                    {d.status === "changed" ? " · draft changes" : d.status === "draft" ? " · draft" : d.status === "live" ? " · live" : ""}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          {staff.caps.includes("pages") ? (
+            <button type="button" className="vex-btn ghost" onClick={() => setNewPage(true)}>
+              + New page
+            </button>
+          ) : null}
+        </div>
+        <div className="vex-bar-group vex-devices" role="group" aria-label="Device">
+          {(["desktop", "tablet", "mobile"] as const).map((d) => (
+            <button key={d} type="button" className={view === d ? "on" : ""} onClick={() => setView(d)} aria-pressed={view === d}>
+              {d === "desktop" ? "🖥" : d === "tablet" ? "▭" : "📱"}
+              <span className="vex-wide-only"> {d === "desktop" ? "Desktop" : d === "tablet" ? "Tablet" : "Mobile"}</span>
+            </button>
+          ))}
+        </div>
+        <div className="vex-bar-group">
+          <button type="button" className="vex-icon" onClick={undo} disabled={!past.length} title={past.length ? `Undo: ${past[past.length - 1].label}` : "Nothing to undo"} aria-label="Undo">
+            ↶
+          </button>
+          <button type="button" className="vex-icon" onClick={redo} disabled={!future.length} title="Redo" aria-label="Redo">
+            ↷
+          </button>
+          <button type="button" className={`vex-btn ghost${interact ? " on" : ""}`} onClick={() => setInteract((v) => !v)} aria-pressed={interact} title="Let clicks reach the page (open questions, tabs). Turn off to select again.">
+            {interact ? "Interacting" : "Interact"}
+          </button>
+          <button type="button" className="vex-btn ghost vex-wide-only" onClick={() => (showHistory ? setShowHistory(false) : void openHistory())}>
+            History
+          </button>
+          <button type="button" className="vex-btn" onClick={() => void save()} disabled={!!busy || !dirty}>
+            {dirty ? "Save draft" : "Saved"}
+          </button>
+          <button type="button" className="vex-btn primary" onClick={() => void openReview()} disabled={!!busy || !state || (!dirty && state.rev === 0)} title="Check the draft at every screen size, see what changed, then publish">
+            Review &amp; publish
+          </button>
+          <button type="button" className="vex-btn ghost vex-wide-only" onClick={() => void signOut()} title={`${staff.name} (${staff.role}${staff.via === "crm" ? ", signed in through the CRM" : ""})`}>
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      <div className={`vex-status tone-${banner.tone}`} aria-live="polite">
+        <span className="vex-state">
+          <strong>{busy || banner.title}</strong>
+          {busy ? null : <span>{banner.detail}</span>}
+          {dirty ? <span className="vex-count">{editedCount(doc)} edited elements</span> : null}
+        </span>
+        {message ? (
+          <span className={`vex-msg ${message.tone}`}>
+            {message.text}
+            <button type="button" aria-label="Dismiss" onClick={() => setMessage(null)}>
+              ×
+            </button>
+          </span>
+        ) : null}
+      </div>
+
+      <aside className="vex-panel" aria-label="Editor panel">
+        <button type="button" className="vex-panel-toggle" onClick={() => setPanelOpen((o) => !o)}>
+          {panelOpen ? "Hide panel ▾" : selected ? `Edit: ${info?.label ?? selected} ▴` : "Panel ▴"}
+        </button>
+        <div className="vex-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={panel === "elements"} className={panel === "elements" ? "on" : ""} onClick={() => setPanel("elements")}>
+            {selected ? "Element" : "Elements"}
+          </button>
+          <button type="button" role="tab" aria-selected={panel === "page"} className={panel === "page" ? "on" : ""} onClick={() => setPanel("page")}>
+            Page
+          </button>
+          {staff.caps.includes("staff") ? (
+            <button type="button" role="tab" aria-selected={panel === "access"} className={panel === "access" ? "on" : ""} onClick={() => setPanel("access")}>
+              Access
+            </button>
+          ) : null}
+        </div>
+
+        {panel === "elements" && selected && info ? (
+          <>
+            <button type="button" className="vex-back" onClick={() => selectId(null)}>
+              ← All elements
+            </button>
+            <Inspector
+              doc={doc}
+              device={device}
+              view={view}
+              id={selected}
+              info={info}
+              change={change}
+              pickImage={(apply) => setPicker(() => apply)}
+              selectParent={() => info.parent && selectId(info.parent)}
+              startTyping={() => {
+                const el = canvas.current?.element(selected)
+                if (el) canvas.current?.startEditing(el)
+              }}
+              itemActions={itemActions}
+              addToList={addToList}
+            />
+          </>
+        ) : null}
+
+        {panel === "elements" && !selected ? (
+          <div className="vex-nav">
+            <h2>Page elements</h2>
+            <p className="vex-muted">Click anything on the page, or find it here. Double-click text to type. Use Interact to open questions and tabs.</p>
+            <input className="vex-text" placeholder="Search elements…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            {orphans.length ? (
+              <div className="vex-note">
+                {orphans.length} edit{orphans.length === 1 ? "" : "s"} no longer match{orphans.length === 1 ? "es" : ""} anything on this page (the page's code changed).{" "}
+                <button
+                  type="button"
+                  className="vex-link"
+                  onClick={() => {
+                    const elements = { ...doc.elements }
+                    orphans.forEach((id) => delete elements[id])
+                    change({ ...doc, elements }, "Removed edits that no longer match")
+                  }}
+                >
+                  Remove them
+                </button>
+              </div>
+            ) : null}
+            <ul>
+              {shownNav.map((item, i) => (
+                <li key={`${item.id}-${i}`}>
+                  <button type="button" style={{ paddingLeft: 8 + Math.min(item.depth, 6) * 12 }} onClick={() => selectId(item.id)}>
+                    <span>{item.label}</span>
+                    <em>
+                      {doc.elements[item.id] ? "● " : ""}
+                      {item.kind}
+                    </em>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {panel === "page" && state ? (
+          <PagePanel
+            state={state}
+            doc={doc}
+            staff={staff}
+            change={change}
+            structural={structural}
+            pickImage={(apply) => setPicker(() => apply)}
+            onUnpublish={unpublish}
+            onDeleted={async () => {
+              const list = await loadDocs()
+              setDocKey(list[0]?.key ?? null)
+            }}
+            say={say}
+          />
+        ) : null}
+
+        {panel === "access" ? <AccessPanel staff={staff} say={say} /> : null}
+      </aside>
+
+      <section className={`vex-stage ${view}`} ref={stageRef} aria-label="Page canvas">
+        {state?.path ? (
+          <div className="vex-frame-wrap" style={{ width: frameWidth * scale, height: frameHeight * scale }}>
+            <iframe
+              key={frameKey}
+              ref={iframe}
+              title="Page being edited"
+              src={`${state.path}?ve=edit&f=${frameKey}`}
+              onLoad={onFrameLoad}
+              style={{ width: frameWidth, height: frameHeight, transform: `scale(${scale})` }}
+            />
+          </div>
+        ) : (
+          <p className="vex-muted">Choose a page to edit.</p>
+        )}
+      </section>
+
+      {showHistory && state ? (
+        <aside className="vex-history" aria-label="History">
+          <div className="vex-history-head">
+            <h2>History</h2>
+            <button type="button" className="vex-icon" onClick={() => setShowHistory(false)} aria-label="Close history">
+              ×
+            </button>
+          </div>
+          <span className="vex-buttons vex-narrow-only">
+            {state.path ? (
+              <a className="vex-btn" href={`${state.path}?ve=preview`} target="_blank" rel="noreferrer">
+                Preview draft
+              </a>
+            ) : null}
+            <button type="button" className="vex-btn" onClick={() => void signOut()}>
+              Sign out ({staff.name})
+            </button>
+          </span>
+          {canPublish && state.publishedRev !== null ? (
+            <button type="button" className="vex-btn danger" onClick={() => void unpublish()}>
+              Unpublish this page
+            </button>
+          ) : null}
+          <ol>
+            {versions.map((v) => (
+              <li key={v.id}>
+                <p>
+                  <strong>{KIND_LABEL[v.kind] ?? v.kind}</strong> · #{v.id}
+                  {state.publishedRev === v.rev && v.kind === "published" ? <span className="vex-pill live">live</span> : null}
+                </p>
+                <p className="vex-muted">
+                  {when(v.created_at)} · {v.by ?? "staff"}
+                  {v.note ? ` · ${v.note}` : ""}
+                </p>
+                {v.has_doc ? (
+                  <span className="vex-buttons">
+                    <button type="button" className="vex-link" onClick={() => void restore(v, false)}>
+                      Restore as draft
+                    </button>
+                    {canPublish ? (
+                      <button type="button" className="vex-link" onClick={() => void restore(v, true)}>
+                        Restore &amp; review
+                      </button>
+                    ) : null}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+            {!versions.length ? <li className="vex-muted">No history yet.</li> : null}
+          </ol>
+        </aside>
+      ) : null}
+
+      {review && state ? (
+        <ReviewPanel
+          state={state}
+          canPublish={canPublish}
+          original={(id) => originals.current.get(id)}
+          labelFor={(id) => {
+            const el = canvas.current?.element(id)
+            return el ? friendlyLabel(el) : id
+          }}
+          onClose={() => setReview(false)}
+          onLocate={locate}
+          onState={(next) => {
+            setState(next)
+            void loadDocs()
+          }}
+          say={say}
+        />
+      ) : null}
+
+      {picker ? (
+        <MediaLibrary
+          canDelete={canPublish}
+          onClose={() => setPicker(null)}
+          onPick={(src, alt) => {
+            picker(src, alt)
+            setPicker(null)
+          }}
+        />
+      ) : null}
+
+      {newPage ? (
+        <NewPageDialog
+          onClose={() => setNewPage(false)}
+          onCreated={async (key) => {
+            setNewPage(false)
+            await loadDocs()
+            setDocKey(key)
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+/* ---------- review & publish ---------- */
+
+function ReviewPanel({
+  state,
+  canPublish,
+  original,
+  labelFor,
+  onClose,
+  onLocate,
+  onState,
+  say,
+}: {
+  state: PageState
+  canPublish: boolean
+  original(id: string): { text?: string; src?: string } | undefined
+  labelFor(id: string): string
+  onClose(): void
+  onLocate(issue: Issue): void
+  onState(next: PageState): void
+  say(text: string, tone?: "ok" | "error" | "info"): void
+}) {
+  const [progress, setProgress] = useState("Starting the checks…")
+  const [report, setReport] = useState<CheckReport | null>(null)
+  const [error, setError] = useState("")
+  const [tab, setTab] = useState<"checks" | "changes" | "compare">("checks")
+  const [compareView, setCompareView] = useState<View>("desktop")
+  const [publishing, setPublishing] = useState(false)
+  const changes = useMemo(() => diffDocs(state.published, state.draft, original), [state, original])
+  const blocking = report?.issues.filter((i) => i.severity === "block") ?? []
+  const warnings = report?.issues.filter((i) => i.severity === "warn") ?? []
+  const liveRef = useRef<HTMLIFrameElement>(null)
+  const draftRef = useRef<HTMLIFrameElement>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    if (!state.path) return
+    runChecks({ path: state.path, widths: SITE.checkWidths, draft: state.draft, live: state.published, edited: editedIds(null, state.draft), onProgress: (t) => !cancelled && setProgress(t) })
+      .then(async (r) => {
+        if (cancelled) return
+        setReport(r)
+        const next = await api<PageState>("/edit/api/check", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev, report: r }) })
+        onState(next)
+      })
+      .catch((e) => !cancelled && setError((e as Error).message))
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.key, state.rev])
+
+  // Scroll the two compare views together.
+  useEffect(() => {
+    if (tab !== "compare") return
+    const a = liveRef.current
+    const b = draftRef.current
+    if (!a || !b) return
+    let lock = false
+    const sync = (from: HTMLIFrameElement, to: HTMLIFrameElement) => () => {
+      if (lock) return
+      lock = true
+      const y = from.contentWindow?.scrollY ?? 0
+      to.contentWindow?.scrollTo(0, y)
+      requestAnimationFrame(() => (lock = false))
+    }
+    const bind = () => {
+      a.contentWindow?.addEventListener("scroll", sync(a, b))
+      b.contentWindow?.addEventListener("scroll", sync(b, a))
+    }
+    a.addEventListener("load", bind)
+    b.addEventListener("load", bind)
+    return () => {
+      a.removeEventListener("load", bind)
+      b.removeEventListener("load", bind)
+    }
+  }, [tab, compareView])
+
+  const publish = async () => {
+    setPublishing(true)
+    try {
+      const next = await api<PageState>("/edit/api/publish", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev }) })
+      onState(next)
+      say(`Published at ${when(next.publishedAt)}. Visitors see this version now${state.kind === "fixed" ? "" : ` at ${state.path}`}.`, "ok")
+      onClose()
+    } catch (e) {
+      say((e as Error).message, "error")
+    } finally {
+      setPublishing(false)
+    }
+  }
+
+  const width = SITE.checkWidths[compareView]
+  const compareScale = Math.min(1, 520 / width)
+  return (
+    <div className="vex-modal" role="dialog" aria-modal="true" aria-label="Review and publish">
+      <div className="vex-modal-card wide">
+        <div className="vex-modal-head">
+          <div>
+            <h2>Review &amp; publish</h2>
+            <p className="vex-muted">
+              Draft revision {state.rev} of “{state.title}”. {state.publishedRev !== null ? `Live now: revision ${state.publishedRev}.` : "Nothing of this page is live yet."}
+            </p>
+          </div>
+          <button type="button" className="vex-icon light" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="vex-tabs inline" role="tablist">
+          <button type="button" className={tab === "checks" ? "on" : ""} onClick={() => setTab("checks")}>
+            Checks {report ? `(${blocking.length} to fix, ${warnings.filter((i) => !i.preexisting).length} to look at)` : ""}
+          </button>
+          <button type="button" className={tab === "changes" ? "on" : ""} onClick={() => setTab("changes")}>
+            What changed ({changes.length})
+          </button>
+          <button type="button" className={tab === "compare" ? "on" : ""} onClick={() => setTab("compare")}>
+            Live vs draft
+          </button>
+        </div>
+
+        {tab === "checks" ? (
+          <div className="vex-modal-body">
+            {!report && !error ? <p className="vex-progress">{progress}</p> : null}
+            {error ? <p className="vex-error">The checks could not run: {error}</p> : null}
+            {report ? (
+              <>
+                <p className={blocking.length ? "vex-verdict bad" : "vex-verdict good"}>
+                  {blocking.length
+                    ? `${blocking.length} problem${blocking.length === 1 ? "" : "s"} would break the page for visitors. Publishing is blocked until ${blocking.length === 1 ? "it is" : "they are"} fixed.`
+                    : `Checked at desktop (${report.widths.desktop}px), tablet (${report.widths.tablet}px) and phone (${report.widths.mobile}px): nothing blocks publishing.`}
+                </p>
+                <IssueList title="Must fix before publishing" issues={blocking} onLocate={onLocate} />
+                <IssueList title="Worth a look (not blocking)" issues={warnings.filter((i) => !i.preexisting)} onLocate={onLocate} />
+                {warnings.some((i) => i.preexisting) ? (
+                  <details className="vex-preexisting">
+                    <summary>Already on the coded page, not caused by edits ({warnings.filter((i) => i.preexisting).length}) — for the developers</summary>
+                    <IssueList title="" issues={warnings.filter((i) => i.preexisting)} onLocate={onLocate} />
+                  </details>
+                ) : null}
+                <p className="vex-muted">
+                  {report.stats.texts} pieces of text, {report.stats.controls} buttons and links and {report.stats.boxes} boxes checked in {Math.round(report.durationMs / 100) / 10} s.
+                </p>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {tab === "changes" ? (
+          <div className="vex-modal-body">
+            {changes.length ? (
+              <table className="vex-diff">
+                <thead>
+                  <tr>
+                    <th>Element</th>
+                    <th>What</th>
+                    <th>Live</th>
+                    <th>Draft</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {changes.map((c, i) => (
+                    <tr key={`${c.id}-${c.area}-${c.device ?? ""}-${i}`}>
+                      <td>{labelFor(c.id)}</td>
+                      <td>
+                        {c.area}
+                        {c.device ? ` · ${c.device === "desktop" ? "desktop" : "tablet & phone"}` : ""}
+                      </td>
+                      <td>{c.area === "Image" && c.before.startsWith("/") ? <img src={c.before} alt="" className="vex-diff-img" /> : <span className="vex-before">{c.before}</span>}</td>
+                      <td>{c.area === "Image" && c.after.startsWith("/") ? <img src={c.after} alt="" className="vex-diff-img" /> : <span className="vex-after">{c.after}</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="vex-muted">The draft is the same as the live version.</p>
+            )}
+          </div>
+        ) : null}
+
+        {tab === "compare" && state.path ? (
+          <div className="vex-modal-body">
+            <div className="vex-devices light" role="group" aria-label="Width">
+              {(["desktop", "tablet", "mobile"] as const).map((d) => (
+                <button key={d} type="button" className={compareView === d ? "on" : ""} onClick={() => setCompareView(d)}>
+                  {d === "desktop" ? "Desktop" : d === "tablet" ? "Tablet" : "Phone"} ({SITE.checkWidths[d]}px)
+                </button>
+              ))}
+            </div>
+            <div className="vex-compare">
+              {(["live", "draft"] as const).map((which) => (
+                <figure key={which}>
+                  <figcaption>{which === "live" ? (state.publishedRev !== null ? "Live now" : state.kind === "fixed" ? "Live now (original page)" : "Live now (not published)") : "Your draft"}</figcaption>
+                  <div className="vex-frame-wrap" style={{ width: width * compareScale, height: 640 }}>
+                    <iframe
+                      ref={which === "live" ? liveRef : draftRef}
+                      key={`${which}-${compareView}`}
+                      title={which === "live" ? "Live page" : "Draft"}
+                      src={`${state.path}?ve=check&src=${which}&w=${width}`}
+                      style={{ width, height: 640 / compareScale, transform: `scale(${compareScale})` }}
+                    />
+                  </div>
+                </figure>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="vex-modal-foot">
+          {!canPublish ? <span className="vex-muted">Your role can save drafts but not publish. A publisher can publish this draft.</span> : null}
+          <button type="button" className="vex-btn" onClick={onClose}>
+            Back to editing
+          </button>
+          <button type="button" className="vex-btn primary" disabled={!canPublish || !report || blocking.length > 0 || publishing || !!error} onClick={() => void publish()}>
+            {publishing ? "Publishing…" : blocking.length ? "Fix the problems to publish" : "Publish now"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function IssueList({ title, issues, onLocate }: { title: string; issues: Issue[]; onLocate(issue: Issue): void }) {
+  if (!issues.length) return null
+  // One entry per element and kind of problem, listing every screen width it happens at.
+  const groups = new Map<string, Issue[]>()
+  for (const issue of issues) {
+    const k = `${issue.kind}|${issue.id ?? issue.label}|${issue.message.replace(/[\d.]+:1/g, "")}`
+    groups.set(k, [...(groups.get(k) ?? []), issue])
+  }
+  return (
+    <section className="vex-issues">
+      {title ? (
+        <h3>
+          {title} ({groups.size})
+        </h3>
+      ) : null}
+      <ul>
+        {[...groups.values()].map((group, i) => {
+          const issue = group[0]
+          return (
+            <li key={i} className={issue.severity}>
+              <div>
+                <strong>{issue.label}</strong>
+                {group.map((g) => (
+                  <button key={g.device} type="button" className="vex-pill" onClick={() => onLocate(g)} title={`Show me at ${g.width}px`}>
+                    {g.device === "mobile" ? "phone" : g.device} · {g.width}px
+                  </button>
+                ))}
+              </div>
+              <p>{issue.message}</p>
+              <p className="vex-muted">How to fix: {issue.fix}</p>
+              <button type="button" className="vex-link" onClick={() => onLocate(issue)}>
+                Show me
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+/* ---------- page settings: search & sharing, sections, state ---------- */
+
+function PagePanel({
+  state,
+  doc,
+  staff,
+  change,
+  structural,
+  pickImage,
+  onUnpublish,
+  onDeleted,
+  say,
+}: {
+  state: PageState
+  doc: PageDoc
+  staff: Staff
+  change(next: PageDoc, label: string, mergeKey?: string): void
+  structural(next: PageDoc, label: string, select?: string | null): Promise<void>
+  pickImage(apply: (src: string, alt: string) => void): void
+  onUnpublish(): void
+  onDeleted(): void
+  say(text: string, tone?: "ok" | "error" | "info"): void
+}) {
+  const seo = doc.seo ?? {}
+  const library = LIBRARY
+  const [adding, setAdding] = useState(false)
+  const built = state.kind === "composed"
+  return (
+    <div className="vex-page-panel">
+      <section>
+        <h2>{state.title}</h2>
+        <p className="vex-muted">{state.path ? `Address: ${state.path}` : "Shared template"}</p>
+        {state.publishedRev !== null && staff.caps.includes("publish") ? (
+          <button type="button" className="vex-btn danger small" onClick={onUnpublish}>
+            Unpublish
+          </button>
+        ) : null}
+        {(state.kind === "composed" || state.kind === "post") && state.publishedRev === null && staff.caps.includes("pages") ? (
+          <button
+            type="button"
+            className="vex-btn danger small"
+            onClick={async () => {
+              if (!window.confirm("Delete this page? It is not live, and an admin can bring it back from the database if needed.")) return
+              try {
+                await api("/edit/api/docs", { method: "DELETE", body: JSON.stringify({ key: state.key }) })
+                say("Page deleted.", "ok")
+                onDeleted()
+              } catch (e) {
+                say((e as Error).message, "error")
+              }
+            }}
+          >
+            Delete page
+          </button>
+        ) : null}
+      </section>
+
+      {built ? (
+        <section>
+          <h3>Sections</h3>
+          <p className="vex-muted">Each section uses this site's own design. Add, remove and reorder them here; edit what's inside on the page.</p>
+          <ol className="vex-sections">
+            {(doc.sections ?? []).map((s, i, all) => (
+              <li key={s.id}>
+                <span>
+                  {i + 1}. {library[s.type]?.label ?? s.type}
+                </span>
+                <span className="vex-buttons">
+                  <button type="button" className="vex-icon light" disabled={i === 0} onClick={() => void structural(moveSection(doc, s.id, -1), "Moved a section up")} aria-label="Move up">
+                    ↑
+                  </button>
+                  <button type="button" className="vex-icon light" disabled={i === all.length - 1} onClick={() => void structural(moveSection(doc, s.id, 1), "Moved a section down")} aria-label="Move down">
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    className="vex-icon light danger"
+                    onClick={() => window.confirm("Remove this section and everything in it? You can undo.") && void structural(removeSection(doc, s.id), "Removed a section", null)}
+                    aria-label="Remove"
+                  >
+                    ×
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ol>
+          {adding ? (
+            <ul className="vex-library">
+              {Object.entries(library).map(([type, def]) => (
+                <li key={type}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdding(false)
+                      void structural(addSection(doc, type, null).doc, `Added “${def.label}”`)
+                    }}
+                  >
+                    <strong>{def.label}</strong>
+                    <span>{def.description}</span>
+                    <em>Design: {def.basedOn}</em>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <button type="button" className="vex-btn small" onClick={() => setAdding(true)}>
+              + Add a section
+            </button>
+          )}
+        </section>
+      ) : null}
+
+      <section>
+        <h3>Search &amp; sharing</h3>
+        <label className="vex-row">
+          <span className="vex-row-label">
+            Page title in search results <em>{(seo.title ?? "").length}/70</em>
+          </span>
+          <input className="vex-text" maxLength={70} value={seo.title ?? ""} placeholder="Uses the page's own title" onChange={(e) => change(setSeo(doc, { title: e.target.value }), "SEO title", "seo:title")} />
+        </label>
+        <label className="vex-row">
+          <span className="vex-row-label">
+            Description <em>{(seo.description ?? "").length}/170</em>
+          </span>
+          <textarea className="vex-textarea" rows={3} maxLength={170} value={seo.description ?? ""} placeholder="Uses the page's own description" onChange={(e) => change(setSeo(doc, { description: e.target.value }), "SEO description", "seo:description")} />
+        </label>
+        <div className="vex-row">
+          <span className="vex-row-label">Image when shared</span>
+          <span className="vex-buttons">
+            {seo.image ? <img src={seo.image} alt="" className="vex-diff-img" /> : null}
+            <button type="button" className="vex-btn small" onClick={() => pickImage((src) => change(setSeo(doc, { image: src }), "Sharing image"))}>
+              {seo.image ? "Replace…" : "Choose…"}
+            </button>
+            {seo.image ? (
+              <button type="button" className="vex-link" onClick={() => change(setSeo(doc, { image: null }), "Removed sharing image")}>
+                Remove
+              </button>
+            ) : null}
+          </span>
+        </div>
+        <label className="vex-check">
+          <input type="checkbox" checked={Boolean(seo.noindex)} onChange={(e) => change(setSeo(doc, { noindex: e.target.checked }), e.target.checked ? "Hidden from search engines" : "Shown in search engines")} />
+          Hide this page from search engines
+        </label>
+        <div className="vex-serp">
+          <span className="vex-serp-title">{seo.title || state.title}</span>
+          <span className="vex-serp-url">{state.path}</span>
+          <span className="vex-serp-desc">{seo.description || "The page's own description."}</span>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+/* ---------- new page ---------- */
+
+const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60)
+
+function NewPageDialog({ onClose, onCreated }: { onClose(): void; onCreated(key: string): void }) {
+  const [title, setTitle] = useState("")
+  const [slug, setSlug] = useState("")
+  const [touched, setTouched] = useState(false)
+  const [starter, setStarter] = useState<"landing" | "blank">("landing")
+  const [error, setError] = useState("")
+  const create = async (event: FormEvent) => {
+    event.preventDefault()
+    setError("")
+    const types = starter === "landing" ? ["hero", "text", "cards", "faq", "cta"] : ["hero"]
+    try {
+      const { key } = await api<{ key: string }>("/edit/api/docs", { method: "POST", body: JSON.stringify({ kind: "composed", title, slug, sections: types.map((type, i) => ({ id: `s${i + 1}`, type })) }) })
+      onCreated(key)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+  return (
+    <div className="vex-modal" role="dialog" aria-modal="true" aria-label="New page">
+      <form className="vex-modal-card" onSubmit={create}>
+        <div className="vex-modal-head">
+          <h2>New page</h2>
+          <button type="button" className="vex-icon light" onClick={onClose} aria-label="Close">
+            ×
+          </button>
+        </div>
+        <div className="vex-modal-body">
+          <label className="vex-row">
+            <span className="vex-row-label">Title (for staff)</span>
+            <input
+              className="vex-text"
+              required
+              minLength={3}
+              maxLength={90}
+              value={title}
+              onChange={(e) => {
+                setTitle(e.target.value)
+                if (!touched) setSlug(slugify(e.target.value))
+              }}
+            />
+          </label>
+          <label className="vex-row">
+            <span className="vex-row-label">Web address</span>
+            <span className="vex-prefix">
+              {SITE_RULES.composedPrefix}/
+              <input
+                className="vex-text"
+                required
+                pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                value={slug}
+                onChange={(e) => {
+                  setTouched(true)
+                  setSlug(e.target.value.toLowerCase())
+                }}
+              />
+            </span>
+          </label>
+          <fieldset className="vex-row">
+            <legend className="vex-row-label">Start with</legend>
+            <label className="vex-check">
+              <input type="radio" checked={starter === "landing"} onChange={() => setStarter("landing")} /> A landing page (hero, text, cards, questions, call to action)
+            </label>
+            <label className="vex-check">
+              <input type="radio" checked={starter === "blank"} onChange={() => setStarter("blank")} /> Just a hero section
+            </label>
+          </fieldset>
+          <p className="vex-muted">The page is not live until it is reviewed and published. Until then its address shows “page not found”.</p>
+          {error ? <p className="vex-error">{error}</p> : null}
+        </div>
+        <div className="vex-modal-foot">
+          <button type="button" className="vex-btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="vex-btn primary">Create page</button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+/* ---------- editor access (admins) ---------- */
+
+function AccessPanel({ staff, say }: { staff: Staff; say(text: string, tone?: "ok" | "error" | "info"): void }) {
+  const [people, setPeople] = useState<{ id: string; email: string; name: string; role: Staff["role"]; active: boolean; crm_user_id: string | null; has_password: boolean }[]>([])
+  const [email, setEmail] = useState("")
+  const [role, setRole] = useState<Staff["role"]>("editor")
+  useEffect(() => {
+    api<{ staff: typeof people }>("/edit/api/staff").then((r) => setPeople(r.staff), (e) => say((e as Error).message, "error"))
+  }, [say])
+  const update = async (body: Record<string, unknown>) => {
+    try {
+      setPeople((await api<{ staff: typeof people }>("/edit/api/staff", { method: "POST", body: JSON.stringify(body) })).staff)
+      say("Access updated. It applies at the person's next action.", "ok")
+    } catch (e) {
+      say((e as Error).message, "error")
+    }
+  }
+  return (
+    <div className="vex-page-panel">
+      <section>
+        <h2>Editor access</h2>
+        <p className="vex-muted">Staff sign in with their CRM account. Here you decide what each person can do in the website editor; CRM roles are not affected.</p>
+        <ul className="vex-people">
+          {people.map((p) => (
+            <li key={p.id}>
+              <span>
+                <strong>{p.name || p.email}</strong>
+                <span className="vex-muted">
+                  {p.email} · {p.crm_user_id ? "CRM account linked" : p.has_password ? "local test account" : "not signed in yet"}
+                </span>
+              </span>
+              <select className="vex-select" value={p.active ? p.role : "none"} disabled={p.id === staff.id} onChange={(e) => update({ email: p.email, name: p.name, role: e.target.value === "none" ? p.role : e.target.value, active: e.target.value !== "none" })}>
+                <option value="editor">Editor (drafts)</option>
+                <option value="publisher">Publisher</option>
+                <option value="admin">Admin</option>
+                <option value="none">No access</option>
+              </select>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section>
+        <h3>Give someone access</h3>
+        <label className="vex-row">
+          <span className="vex-row-label">Their CRM email</span>
+          <input className="vex-text" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <select className="vex-select" value={role} onChange={(e) => setRole(e.target.value as Staff["role"])}>
+          <option value="editor">Editor (drafts)</option>
+          <option value="publisher">Publisher</option>
+          <option value="admin">Admin</option>
+        </select>{" "}
+        <button type="button" className="vex-btn small" disabled={!email} onClick={() => update({ email, name: "", role, active: true })}>
+          Give access
+        </button>
+      </section>
+    </div>
+  )
+}
