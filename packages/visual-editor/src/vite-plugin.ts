@@ -177,14 +177,17 @@ export function annotate(code: string, rel: string, parse: ParseAst): string | n
         const base = `${fileKey}.${slug(component)}.${tag}${n}`
         const indexes = mapIndexes(node)
         const idExpr = indexes.length ? `\`${base}${indexes.map((i) => `.\${${i}}`).join("")}\`` : JSON.stringify(base)
-        const added: string[] = [`data-ve={${idExpr}}`, `data-ve-a=""`]
+        // The element's editor attributes come from the runtime: all of them in the editor and the checks, and for
+        // visitors only on elements that carry a published edit (their styles target it), so visitor pages stay lean.
+        let textKind = ""
+        let isImage = false
         const kids = (node.children as Node[]).filter(
           (c) => !(c.type === "JSXText" && /^\s*$/.test(String(c.value))) && !(c.type === "JSXExpressionContainer" && (c.expression as Node).type === "JSXEmptyExpression"),
         )
         const textOnly = kids.length > 0 && kids.every((c) => c.type === "JSXText" || (c.type === "JSXExpressionContainer" && !containsJsx(c.expression as Node)))
         if (textOnly && !attrs.some((a) => a.type === "JSXAttribute" && attrName(a) === "dangerouslySetInnerHTML")) {
           const literal = kids.every((c) => c.type === "JSXText")
-          added.push(`data-ve-t="${literal ? "lit" : "data"}"`)
+          textKind = literal ? "lit" : "data"
           const all = node.children as Node[]
           const start = all[0].start
           const end = all[all.length - 1].end
@@ -203,9 +206,10 @@ export function annotate(code: string, rel: string, parse: ParseAst): string | n
               used = true
             }
           }
-          added.push(`data-ve-kind="image"`)
+          isImage = true
         }
-        edits.push({ at: nameNode.end, text: ` ${added.join(" ")}` })
+        edits.push({ at: nameNode.end, text: ` {...__veA(${idExpr}${textKind || isImage ? `, ${JSON.stringify(textKind)}` : ""}${isImage ? `, "image"` : ""})}` })
+        used = true
       }
     }
     for (const child of children(node)) visit(child, node)
@@ -218,7 +222,7 @@ export function annotate(code: string, rel: string, parse: ParseAst): string | n
   for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at)
   if (used) {
     const directive = /^\s*(["'])use client\1;?[ \t]*\n?/.exec(out)
-    const importLine = `import { __veT, __veSrc, __veAlt, __veSet } from "virtual:ve-runtime";\n`
+    const importLine = `import { __veA, __veT, __veSrc, __veAlt, __veSet } from "virtual:ve-runtime";\n`
     out = directive ? out.slice(0, directive[0].length) + importLine + out.slice(directive[0].length) : importLine + out
   }
   return out

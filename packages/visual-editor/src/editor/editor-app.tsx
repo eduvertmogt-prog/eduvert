@@ -208,6 +208,8 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const [state, setState] = useState<PageState | null>(null)
   const [doc, setDoc] = useState<PageDoc>(emptyDoc())
   const [saved, setSaved] = useState<PageDoc>(emptyDoc())
+  const savedRef = useRef(saved)
+  savedRef.current = saved
   const [view, setView] = useState<View>("desktop")
   const [selected, setSelected] = useState<string | null>(null)
   const [info, setInfo] = useState<ElementInfo | null>(null)
@@ -331,9 +333,16 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
 
   /** Elements whose content the editor changed on the canvas (so "use original" can put the coded content back). */
   const touched = useRef<Set<string>>(new Set())
-  const applyToCanvas = useCallback((next: PageDoc) => {
+  /**
+   * Shows a document on the canvas: styles always; words, images and numbers where they differ from what the page
+   * already shows. `rendered` is the document the server rendered the page with (on a fresh load, the saved draft):
+   * content that matches it is left alone, so the page isn't changed while React is still hydrating it.
+   */
+  const applyToCanvas = useCallback((next: PageDoc, rendered?: PageDoc) => {
     const c = canvas.current
     if (!c) return
+    const same = (a?: PageDoc["elements"][string], b?: PageDoc["elements"][string]) =>
+      a?.text === b?.text && a?.src === b?.src && a?.alt === b?.alt && a?.count === b?.count && a?.suffix === b?.suffix
     // Shown over (or under) the other half of a template pairing, as visitors will see them together.
     const st = stateRef.current
     const shown = st?.kind === "template" ? mergeDocs(next, st.companion ?? null) : st?.template ? mergeDocs(st.companion ?? null, next) : next
@@ -344,12 +353,15 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
       if (!has && !touched.current.has(id)) continue
       if (has) touched.current.add(id)
       else touched.current.delete(id)
+      if (rendered && same(rendered.elements[id], element)) continue
       if (original.count !== undefined) c.setCounter(id, element?.count ?? original.count, element?.suffix ?? original.suffix ?? "", original.grouped)
       else if (original.src !== undefined) c.setImage(id, element?.src ?? original.src, element?.alt ?? original.alt ?? "")
       else if (original.text !== undefined) c.setText(id, element?.text ?? original.text)
     }
     // Elements added after the page loaded (new list items) have no coded original: show their typed text.
-    for (const [id, element] of Object.entries(next.elements)) if (element.text !== undefined && !originals.current.has(id)) c.setText(id, element.text)
+    for (const [id, element] of Object.entries(next.elements)) {
+      if (element.text !== undefined && !originals.current.has(id) && !(rendered && same(rendered.elements[id], element))) c.setText(id, element.text)
+    }
   }, [])
   useEffect(() => applyToCanvas(doc), [doc, applyToCanvas])
 
@@ -527,7 +539,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     c.attach()
     c.interactive = interact
     frameDoc.addEventListener("keydown", onKey)
-    applyToCanvas(docRef.current)
+    applyToCanvas(docRef.current, savedRef.current)
     const items: typeof nav = []
     frameDoc.querySelectorAll<HTMLElement>("[data-ve]").forEach((el) => {
       let depth = 0

@@ -218,15 +218,34 @@ export function diffDocs(live: PageDoc | null, draft: PageDoc, original: (id: st
   }
   const lists = new Set([...Object.keys(live?.lists ?? {}), ...Object.keys(draft.lists ?? {})])
   for (const listId of lists) {
-    const a = (live?.lists?.[listId]?.items ?? []).map((i) => i.key).join(", ") || "as coded"
-    const b = (draft.lists?.[listId]?.items ?? []).map((i) => i.key).join(", ") || "as coded"
-    if (a !== b) changes.push({ id: listId, area: "List", before: a, after: b })
+    const a = live?.lists?.[listId]?.items
+    const b = draft.lists?.[listId]?.items
+    if (JSON.stringify(a ?? null) === JSON.stringify(b ?? null)) continue
+    changes.push({ id: listId, area: "List", before: describeList(a, a), after: describeList(b, a) })
   }
   const sa = (live?.sections ?? []).map((s) => s.type).join(" → ") || "none"
   const sb = (draft.sections ?? []).map((s) => s.type).join(" → ") || "none"
   if (sa !== sb) changes.push({ id: "sections", area: "Sections", before: sa, after: sb })
   if (JSON.stringify(live?.seo ?? {}) !== JSON.stringify(draft.seo ?? {})) changes.push({ id: "seo", area: "Search & sharing", before: describeStyle(live?.seo), after: describeStyle(draft.seo) })
   return changes
+}
+
+/**
+ * A list's items in words for the review: "as designed", or "5 items: 1 new, 1 removed, order changed" compared with
+ * `before` (coded items are o0, o1, …; added ones n1, n2, …).
+ */
+function describeList(items: ListItem[] | undefined, before: ListItem[] | undefined): string {
+  if (!items) return "as designed"
+  const keys = items.map((i) => i.key)
+  const was = before?.map((i) => i.key) ?? null
+  const added = keys.filter((k) => (was ? !was.includes(k) : k.startsWith("n"))).length
+  const highest = Math.max(-1, ...keys.filter((k) => k.startsWith("o")).map((k) => Number(k.slice(1))))
+  const removed = was ? was.filter((k) => !keys.includes(k)).length : Array.from({ length: highest + 1 }, (_, i) => `o${i}`).filter((k) => !keys.includes(k)).length
+  const common = keys.filter((k) => (was ? was.includes(k) : k.startsWith("o")))
+  const expected = was ? was.filter((k) => common.includes(k)) : [...common].sort((x, y) => Number(x.slice(1)) - Number(y.slice(1)))
+  const moved = common.join() !== expected.join()
+  const notes = [added ? `${added} new` : "", removed ? `${removed} removed` : "", moved ? "order changed" : ""].filter(Boolean)
+  return `${keys.length} item${keys.length === 1 ? "" : "s"}${notes.length ? `: ${notes.join(", ")}` : ""}`
 }
 
 /** Editor ids whose overrides differ between the live document and the draft. */

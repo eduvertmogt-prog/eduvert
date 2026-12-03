@@ -27,9 +27,10 @@ export function vePage<P extends RouteProps>(spec: { path: string | ((params: Pa
     const searchParams = (await props.searchParams) ?? {}
     const path = typeof spec.path === "function" ? spec.path(params) : spec.path
     const { doc, mode } = await effectiveDoc(pageKey(path), spec.template ? `template:${spec.template}` : null, searchParams)
-    setVeDoc(doc)
+    const editing = mode !== "live"
+    setVeDoc(doc, editing)
     return (
-      <VeProvider doc={doc}>
+      <VeProvider doc={doc} editing={editing}>
         <VeStyles doc={doc} editing={mode !== "live"} mode={mode} />
         {await Page(props)}
       </VeProvider>

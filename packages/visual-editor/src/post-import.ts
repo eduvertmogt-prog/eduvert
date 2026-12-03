@@ -13,7 +13,7 @@ type Node = { tag: string; attrs: string; children: Node[] } | string
 const VOID = new Set(["br", "img", "hr", "meta", "link", "input", "source", "wbr", "col"])
 const DROP = new Set(["script", "style", "iframe", "noscript", "template", "svg", "form", "button"])
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", times: "×", copy: "©" }
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", times: "×", copy: "©" }
 export const decodeEntities = (text: string) =>
   text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) =>
     e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : (ENTITIES[e.toLowerCase()] ?? m),
@@ -44,7 +44,8 @@ function parse(html: string): Node[] {
 }
 
 const attr = (attrs: string, name: string) => decodeEntities(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(attrs)?.slice(1).find((v) => v !== undefined) ?? "")
-const squash = (text: string) => text.replace(/[ \t\r\f\v ]+/g, " ").replace(/ *\n */g, "\n")
+// Non-breaking spaces stay (they decide where lines wrap); other runs of spaces collapse as in HTML.
+const squash = (text: string) => text.replace(/[ \t\r\f\v]+/g, " ").replace(/ *\n */g, "\n")
 
 /** Bold or italic words in markup; line breaks inside the tag (<strong><br></strong>) stay outside the markers. */
 function emphasis(marker: string, inner: string) {
@@ -106,9 +107,22 @@ export function htmlToBlocks(html: string): Omit<PostBlock, "key">[] {
       if (/^h[1-6]$/.test(n.tag)) {
         const level = Number(n.tag[1])
         push(level <= 2 ? "heading" : level === 3 ? "subheading" : "minorheading", plain(n.children).replace(/\s+/g, " "))
-      } else if (n.tag === "p") push("paragraph", inline(n.children).replace(/\n{2,}/g, "\n")) // a <br> stays a line break
+      } else if (n.tag === "p") {
+        const text = inline(n.children).replace(/\n{2,}/g, "\n") // a <br> stays a line break
+        // A paragraph holding only a non-breaking space is a deliberate gap: keep it as an empty line.
+        if (!text.trim() && /\u00a0/.test(plain(n.children))) blocks.push({ kind: "spacer", text: "" })
+        else push("paragraph", text)
+      }
       else if (n.tag === "ul" || n.tag === "ol") {
-        const items = n.children.filter((c): c is Exclude<Node, string> => typeof c !== "string" && c.tag === "li").map((li) => inline(li.children).trim().replace(/\n+/g, " <br> "))
+        // An item with a list inside: its own words, then each sub-point on a line starting with "- ".
+        const items = n.children
+          .filter((c): c is Exclude<Node, string> => typeof c !== "string" && c.tag === "li")
+          .flatMap((li) => {
+            const nested = li.children.filter((c): c is Exclude<Node, string> => typeof c !== "string" && (c.tag === "ul" || c.tag === "ol"))
+            const own = inline(li.children.filter((c) => !nested.includes(c as never))).trim().replace(/\n+/g, " <br> ")
+            const subs = nested.flatMap((list) => list.children.filter((c): c is Exclude<Node, string> => typeof c !== "string" && c.tag === "li").map((sub) => `- ${inline(sub.children).trim().replace(/\n+/g, " <br> ")}`))
+            return [own, ...subs]
+          })
         const start = Number(attr(n.attrs, "start")) || 1
         const kept = items.filter(Boolean)
         // A list that continues an earlier one keeps its numbering: the first item carries its number ("7. …").

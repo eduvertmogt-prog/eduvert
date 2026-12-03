@@ -12,7 +12,7 @@ import type { DocRules, ListItem, ListRule, PageDoc } from "./schema"
  * cells separated by " | ". Anything the importer can't map becomes a paragraph of plain text (never dropped, never
  * raw HTML), so an unknown block can't break the editor or the page.
  */
-export const POST_BLOCKS = ["paragraph", "heading", "subheading", "minorheading", "list", "numbered", "quote", "table", "image"] as const
+export const POST_BLOCKS = ["paragraph", "heading", "subheading", "minorheading", "list", "numbered", "quote", "table", "image", "spacer"] as const
 export type PostBlockKind = (typeof POST_BLOCKS)[number]
 
 export const POST_BLOCK_LABEL: Record<PostBlockKind, string> = {
@@ -25,6 +25,7 @@ export const POST_BLOCK_LABEL: Record<PostBlockKind, string> = {
   quote: "quote",
   table: "table",
   image: "image",
+  spacer: "empty line",
 }
 
 export const POST_BODY: ListRule = {
@@ -71,6 +72,7 @@ const STARTER: Record<PostBlockKind, string> = {
   quote: "A short quote worth highlighting.",
   table: "Column one | Column two\nA value | Another value",
   image: "",
+  spacer: "",
 }
 
 /** The post a document describes (new posts start with placeholder words that staff replace). */
@@ -156,6 +158,26 @@ export function toMarkup(parts: { type: string; text: string; href?: string }[])
 
 export const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean)
 
+/** List items with their sub-points: a line starting with "- " belongs to the item above it. */
+export function listItems(items: string[]): { text: string; sub: string[] }[] {
+  const out: { text: string; sub: string[] }[] = []
+  for (const line of items) {
+    const sub = /^-\s+(.*)$/.exec(line)
+    if (sub && out.length) out[out.length - 1].sub.push(sub[1])
+    else out.push({ text: sub ? sub[1] : line, sub: [] })
+  }
+  return out
+}
+
+/** Words a reader reads (markup, addresses and cell separators left out), for "N min read". */
+export function wordCount(blocks: { text: string }[]): number {
+  return blocks
+    .map((b) => b.text.replace(/\]\([^)]*\)/g, " ").replace(/\*\*|\*|\[|<br\s*\/?>|\|/gi, " ").replace(/^(-|\d+\.)\s+/gm, " "))
+    .join(" ")
+    .split(/\s+/)
+    .filter(Boolean).length
+}
+
 /** A numbered list that continues an earlier one starts with its first number: "7. Seventh item". */
 export function numberedStart(text: string): { start: number | undefined; items: string[] } {
   const items = lines(text)
@@ -193,7 +215,7 @@ export function postToDoc(post: Omit<Post, "blocks"> & { blocks: Omit<PostBlock,
     const key = `n${i + 1}`
     items.push({ key, variant: b.kind })
     if (b.kind === "image") elements[`post.body.${key}.image`] = { src: b.image?.src ?? "", alt: b.image?.alt ?? "" }
-    else elements[`post.body.${key}.text`] = { text: b.text }
+    else if (b.kind !== "spacer") elements[`post.body.${key}.text`] = { text: b.text }
   })
   return { v: 2, elements, lists: { "post.body": { items } } }
 }

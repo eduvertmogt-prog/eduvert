@@ -65,7 +65,7 @@ const SESSION_COOKIE = "ve_session"
 const SESSION_HOURS = 8
 /** A publish check is only valid for this long, and only for the exact draft revision it checked. */
 const CHECK_VALID_MINUTES = 60
-export const CHECKER_VERSION = 7
+export const CHECKER_VERSION = 8
 
 export class HttpError extends Error {
   status: number

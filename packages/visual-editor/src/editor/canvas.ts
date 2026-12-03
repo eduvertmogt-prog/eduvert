@@ -7,7 +7,7 @@
  * Clicks on links and buttons are intercepted while editing, so the page's own handlers (dialogs, navigation) don't run.
  */
 
-import { lines, numberedStart, parseInline, tableRows } from "../post"
+import { lines, listItems, numberedStart, parseInline, tableRows } from "../post"
 
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw"
 
@@ -39,7 +39,7 @@ export interface ElementFacts {
   auto: boolean
   lock: "content" | "geometry" | "all" | null
   /** Blog post text with formatting: "inline" (bold, italic, links), "lines" (a list), "table". */
-  format: "inline" | "lines" | "table" | null
+  format: "inline" | "lines" | "table" | "date" | null
   textEditable: boolean
   note: string
   max: number | null
@@ -77,6 +77,8 @@ export function friendlyLabel(el: HTMLElement): string {
  * with DOM calls only (never HTML strings). The renderer marks the element with data-ve-format ("inline", "lines" for
  * a list, "table") and the classes its parts use (data-ve-cls-strong, -link, -cell).
  */
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
 function renderFormatted(el: HTMLElement, text: string) {
   const doc = el.ownerDocument
   const inline = (parent: HTMLElement, source: string) => {
@@ -99,14 +101,30 @@ function renderFormatted(el: HTMLElement, text: string) {
     }
   }
   el.dataset.veSource = text
+  if (el.dataset.veFormat === "date") {
+    // Stored as YYYY-MM-DD, shown written out like the page shows it: "July 11, 2025" (month-first) or "11 July 2025".
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+    const month = m ? MONTHS[Number(m[2]) - 1] : undefined
+    el.textContent = m && month ? (el.dataset.veDateOrder === "dmy" ? `${Number(m[3])} ${month} ${m[1]}` : `${month} ${Number(m[3])}, ${m[1]}`) : text
+    return
+  }
   el.replaceChildren()
   if (el.dataset.veFormat === "lines") {
     const numbered = el.tagName === "OL" ? numberedStart(text) : null
     if (numbered?.start) el.setAttribute("start", String(numbered.start))
     else el.removeAttribute("start")
-    for (const line of numbered ? numbered.items : lines(text)) {
+    for (const item of listItems(numbered ? numbered.items : lines(text))) {
       const li = doc.createElement("li")
-      inline(li, line)
+      inline(li, item.text)
+      if (item.sub.length) {
+        const sub = doc.createElement(el.tagName === "OL" ? "ol" : "ul")
+        for (const line of item.sub) {
+          const subLi = doc.createElement("li")
+          inline(subLi, line)
+          sub.appendChild(subLi)
+        }
+        li.appendChild(sub)
+      }
       el.appendChild(li)
     }
   } else if (el.dataset.veFormat === "table") {
@@ -387,8 +405,12 @@ export class Canvas {
     this.geometryLocked = facts?.lock === "geometry" || facts?.lock === "all"
     if (id && id !== this.revealed && this.reveal(id)) {
       this.revealed = id
-      // The answer opens over a short transition; select again once it is laid out.
-      setTimeout(() => this.selectedId === id && this.select(id), 450)
+      // The answer opens over a short transition; select again once it is laid out. The guard only stops that
+      // re-select from toggling again; a later click may open it (if the page wasn't ready to respond the first time).
+      setTimeout(() => {
+        if (this.selectedId === id) this.select(id)
+        this.revealed = null
+      }, 450)
     }
     const el = id ? this.element(id) : null
     if (el) {

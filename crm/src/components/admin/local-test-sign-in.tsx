@@ -23,7 +23,6 @@ export function LocalTestSignIn({ identities, next }: { identities: TestIdentity
     });
     if (response.ok) {
       // A full load, so the server renders with the new session cookie (as after a normal sign-in).
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(next ?? "/admin");
       return;
     }

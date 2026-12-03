@@ -8,6 +8,7 @@ import { addItem, addSection, diffDocs, duplicateItem, editedIds, geoOf, lookVal
 import { conformDoc, DocError, emptyDoc, patternMatches, ruleFor, validateDoc, type DocRules, type PageDoc, type SiteRules } from "../schema.ts"
 import { wordingProblems } from "../editor/checker.ts"
 import { annotate } from "../vite-plugin.ts"
+import { autoAttrs } from "../runtime-attrs.ts"
 import { CSS_RULES, SITE } from "../../site.ts"
 
 /* Visual editor core (packages/visual-editor): rules, CSS, editing operations, contrast maths and the build plugin. */
@@ -85,6 +86,9 @@ describe("document rules", () => {
     assert.equal(doc.elements["hero.price"], undefined)
     assert.match(problems.join(), /at most 10/)
     assert.throws(() => conformDoc({ v: 2, elements: { a: { look: { desktop: { color: "red;}x{" } } } } }, site, rules), DocError, "safety checks still apply")
+    const long = conformDoc({ v: 2, elements: { "post.body.n1.text": { text: "x".repeat(6000) } }, lists: { "post.body": { items: [{ key: "n1", variant: "paragraph" }] } } }, site, { lists: { "post.body": { min: 1, max: 10, variants: ["paragraph"], fields: { text: { max: 8000 } } } } })
+    assert.equal(long.doc.elements["post.body.n1.text"].text?.length, 6000, "a long paragraph within the page's own limit survives")
+    assert.deepEqual(long.problems, [])
   })
   test("patterns match one segment or a prefix", () => {
     assert.equal(patternMatches("a.*.b", "a.o1.b"), true)
@@ -155,6 +159,8 @@ describe("editing operations", () => {
     const changes = diffDocs(live, draft, (id) => (id === "b" ? { text: "Coded" } : undefined))
     assert.deepEqual(changes.map((c) => `${c.area}:${c.device ?? ""}:${c.before}->${c.after}`), ["Text::Old->New", "Visibility:mobile:shown->hidden", "Position & size:mobile:as designed->x 4", "Search & sharing::as designed->title SEO"])
     assert.deepEqual([...editedIds(live, draft)].sort(), ["a", "b"])
+    const listed = diffDocs(null, { v: 2, elements: {}, lists: { faqs: { items: [{ key: "o1" }, { key: "n1" }, { key: "o0" }, { key: "o3" }] } } }, () => undefined)
+    assert.deepEqual(listed.map((c) => `${c.area}: ${c.before} → ${c.after}`), ["List: as designed → 4 items: 1 new, 1 removed, order changed"])
   })
 })
 
@@ -188,25 +194,34 @@ describe("publishing check: wording of edited sentences", () => {
   })
 })
 
+describe("visitor pages carry editor markers only where an edit needs them", () => {
+  test("in the editor and checks every prepared element is marked; visitors only see markers on edited elements", () => {
+    const doc: PageDoc = { v: 2, elements: { "a.b.h21": { look: { desktop: { color: "#000000" } } } } }
+    assert.deepEqual(autoAttrs({ doc: null, editing: true }, "a.b.p1", "lit"), { "data-ve": "a.b.p1", "data-ve-a": "", "data-ve-t": "lit" })
+    assert.equal(autoAttrs({ doc, editing: false }, "a.b.p1", "lit"), undefined)
+    assert.deepEqual(autoAttrs({ doc, editing: false }, "a.b.h21"), { "data-ve": "a.b.h21", "data-ve-a": "" })
+  })
+})
+
 describe("build plugin: automatic element preparation", async () => {
   const require = createRequire(import.meta.url)
   const { parseAst } = (await import(require.resolve("rolldown/parseAst", { paths: [require.resolve("vite")] }))) as { parseAst: Parameters<typeof annotate>[2] }
   const run = (code: string) => annotate(code, "components/demo-card.tsx", parseAst)
   test("ids, text hooks, list indexes and image hooks", () => {
     const out = run(`export function Card({ items, src }) {\n  return <section className="x"><h2>Fixed title</h2><p>{items.length} things</p><ul>{items.map((item) => <li key={item}>{item}</li>)}</ul><img src={src} alt="A" /></section>\n}`)!
-    assert.match(out, /^import \{ __veT, __veSrc, __veAlt, __veSet \} from "virtual:ve-runtime";/)
-    assert.match(out, /<section data-ve=\{"demo-card\.card\.section1"\} data-ve-a=""/)
-    assert.match(out, /<h2 data-ve=\{"demo-card\.card\.h21"\} data-ve-a="" data-ve-t="lit">\{__veT\("demo-card\.card\.h21"\) \?\? <>Fixed title<\/>\}<\/h2>/)
-    assert.match(out, /data-ve-t="data">\{__veT\("demo-card\.card\.p1"\) \?\? <>\{items\.length\} things<\/>\}/)
-    assert.match(out, /items\.map\(\(item, __vei1\) => <li data-ve=\{`demo-card\.card\.li1\.\$\{__vei1\}`\}/)
-    assert.match(out, /src=\{__veSrc\("demo-card\.card\.img1", src\)\} alt=\{__veAlt\("demo-card\.card\.img1", "A"\)\}/)
+    assert.match(out, /^import \{ __veA, __veT, __veSrc, __veAlt, __veSet \} from "virtual:ve-runtime";/)
+    assert.match(out, /<section \{\.\.\.__veA\("demo-card\.card\.section1"\)\}/)
+    assert.match(out, /<h2 \{\.\.\.__veA\("demo-card\.card\.h21", "lit"\)\}>\{__veT\("demo-card\.card\.h21"\) \?\? <>Fixed title<\/>\}<\/h2>/)
+    assert.match(out, /\{\.\.\.__veA\("demo-card\.card\.p1", "data"\)\}>\{__veT\("demo-card\.card\.p1"\) \?\? <>\{items\.length\} things<\/>\}/)
+    assert.match(out, /items\.map\(\(item, __vei1\) => <li \{\.\.\.__veA\(`demo-card\.card\.li1\.\$\{__vei1\}`/)
+    assert.match(out, /<img \{\.\.\.__veA\("demo-card\.card\.img1", "", "image"\)\} src=\{__veSrc\("demo-card\.card\.img1", src\)\} alt=\{__veAlt\("demo-card\.card\.img1", "A"\)\}/)
   })
   test("leaves hand-prepared elements, svg internals, form fields and mixed content alone; keeps 'use client' first", () => {
     const out = run(`"use client"\nexport const Box = () => <div {...ve("x", "box", "X")}><svg><path d="M0" /></svg><input name="n" /><p>Hi <b>there</b></p></div>`)!
     assert.match(out, /^"use client"\n/)
-    assert.doesNotMatch(out, /<div data-ve=/)
-    assert.doesNotMatch(out, /<path data-ve|<input data-ve/)
-    assert.match(out, /<p data-ve=\{"demo-card\.box\.p1"\} data-ve-a="">Hi <b/)
+    assert.doesNotMatch(out, /<div \{\.\.\.__veA/)
+    assert.doesNotMatch(out, /<path \{\.\.\.__veA|<input \{\.\.\.__veA/)
+    assert.match(out, /<p \{\.\.\.__veA\("demo-card\.box\.p1"\)\}>Hi <b/)
   })
 })
 
@@ -246,6 +261,7 @@ describe("blog posts: markup and import", async () => {
       { kind: "minorheading", text: "Tiny" },
     ])
     assert.deepEqual(numberedStart("7. Seven\nEight"), { start: 7, items: ["Seven", "Eight"] })
+    assert.deepEqual(htmlToBlocks("<p>Kept&nbsp;together</p><p>&nbsp;</p>"), [{ kind: "paragraph", text: "Kept\u00a0together" }, { kind: "spacer", text: "" }], "non-breaking spaces and empty-line paragraphs survive")
   })
   test("a post document round-trips, and a new post starts with placeholder words", () => {
     const doc = postToDoc({ title: "T", summary: "S", category: "C", date: "2026-12-03", image: null, blocks: [{ kind: "paragraph", text: "P" }, { kind: "list", text: "a\nb" }] })

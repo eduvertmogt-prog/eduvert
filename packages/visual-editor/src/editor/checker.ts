@@ -15,7 +15,7 @@ import type { PageDoc } from "../schema"
  * The server refuses to publish a revision without a passing result for exactly that revision.
  */
 
-export const CHECKER_VERSION = 7
+export const CHECKER_VERSION = 8
 export type CheckDevice = "desktop" | "tablet" | "mobile"
 export type IssueKind = "contrast" | "overlap" | "covered" | "overflow" | "clipped" | "empty" | "orphan" | "load" | "unverifiable" | "wording"
 
@@ -414,6 +414,24 @@ async function snapshot(frame: HTMLIFrameElement, device: CheckDevice): Promise<
 
 /* ---------- comparing draft and live ---------- */
 
+/** Moved by the editor (it uses the CSS translate property) or by its own code. */
+function moved(el: Element, win: Window): boolean {
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    const cs = win.getComputedStyle(n)
+    if (!cs.display.startsWith("inline")) return false
+    if ((cs.translate && cs.translate !== "none") || cs.position === "relative" || cs.position === "absolute") return true
+  }
+  return false
+}
+
+/** The nearest element that lays text out as a block (the paragraph an inline phrase sits in). */
+function textBlock(el: Element, win: Window): Element {
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    if (!win.getComputedStyle(n).display.startsWith("inline")) return n
+  }
+  return el
+}
+
 function overlapPairs(snap: Snapshot): Map<string, [Leaf, Leaf, number]> {
   const pairs = new Map<string, [Leaf, Leaf, number]>()
   const leaves = [...snap.leaves].sort((a, b) => a.box.y - b.box.y)
@@ -423,6 +441,10 @@ function overlapPairs(snap: Snapshot): Map<string, [Leaf, Leaf, number]> {
       const b = leaves[j]
       if (b.box.y > a.box.y + a.box.h) break
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue
+      // Words in the same paragraph (a bold phrase and a link, say) share line boxes and can't cover each other; an
+      // inline phrase that wraps onto two lines has a box spanning both, which would look like an overlap.
+      // (Unless one was moved: a moved phrase landing on its own paragraph's words is a real overlap.)
+      if (!moved(a.el, snap.win) && !moved(b.el, snap.win) && textBlock(a.el, snap.win) === textBlock(b.el, snap.win)) continue
       const inter = intersection(a.box, b.box)
       if (!inter) continue
       const ratio = inter / Math.max(1, Math.min(area(a.box), area(b.box)))

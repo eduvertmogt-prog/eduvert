@@ -473,7 +473,9 @@ export function conformDoc(input: unknown, site: SiteRules, docRules?: DocRules)
   // Safety only (values, ids, sizes), none of the page's own limits: every list and library section is accepted here.
   const types = Object.keys(site.sectionTypes ?? {})
   const permissiveSite: SiteRules = { ...site, sectionTypes: Object.fromEntries(types.map((type) => [type, {}])) }
-  const safe = validateDoc(input, permissiveSite, { lists: { "*": { min: 0, max: 500 } }, sections: docRules?.sections ? { allowed: types, max: 500 } : undefined })
+  // The size cap here is generous on purpose: the page's own text limits are checked in the second pass, and a text
+  // that has outgrown them must not make the whole document unreadable (visitors would lose the published page).
+  const safe = validateDoc(input, permissiveSite, { elements: { "*": { text: { max: 20000 } } }, lists: { "*": { min: 0, max: 500 } }, sections: docRules?.sections ? { allowed: types, max: 500 } : undefined })
   const removed: string[] = []
   const rules = effectiveRules(safe, docRules, site)
   const elements: PageDoc["elements"] = {}
