@@ -516,6 +516,20 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     })
     setNav(items)
     if (restoreScroll.current) iframe.current?.contentWindow?.scrollTo(0, restoreScroll.current)
+    // "item:<list>|<key>": a list item that was just added or duplicated: select its first text (or the item).
+    if (selected?.startsWith("item:")) {
+      const [listId, key] = selected.slice(5).split("|")
+      const itemEl = frameDoc.querySelector<HTMLElement>(`[data-ve-list="${CSS.escape(listId)}"][data-ve-item="${CSS.escape(key)}"]`)
+      const target = itemEl ? (itemEl.querySelector<HTMLElement>('[data-ve-kind="text"], [data-ve-t]') ?? (itemEl.dataset.ve ? itemEl : itemEl.querySelector<HTMLElement>("[data-ve]"))) : null
+      const id = target?.dataset.ve ?? null
+      setSelected(id)
+      if (id) {
+        c.select(id)
+        c.scrollTo(id)
+        describe(id)
+      } else setInfo(null)
+      return
+    }
     if (selected && c.element(selected)) {
       c.select(selected)
       describe(selected)
@@ -566,7 +580,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
         },
         add: (variant) => {
           const added = addItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, variant)
-          void structural(added.doc, `Added a ${info.item!.itemLabel}`, null)
+          void structural(added.doc, `Added a ${info.item!.itemLabel}`, `item:${info.item!.listId}|${added.key}`)
         },
         duplicate: () => {
           const frameDoc = iframe.current?.contentDocument
@@ -576,11 +590,17 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
             const field = el.dataset.ve!.slice(prefix.length)
             if (!field.includes(".") && (el.dataset.veKind === "text" || el.dataset.veKind === "button")) texts[field] = (el.textContent ?? "").trim()
           })
-          void structural(duplicateItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, texts).doc, `Duplicated the ${info.item!.itemLabel}`, null)
+          const copy = duplicateItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, texts)
+          void structural(copy.doc, `Duplicated the ${info.item!.itemLabel}`, `item:${info.item!.listId}|${copy.key}`)
         },
       }
     : null
-  const addToList = info?.listbox ? (variant?: string) => void structural(addItem(docRef.current, info.listbox!.listId, currentItems(info.listbox!.listId), null, variant).doc, `Added a ${info.listbox!.itemLabel}`, null) : null
+  const addToList = info?.listbox
+    ? (variant?: string) => {
+        const added = addItem(docRef.current, info.listbox!.listId, currentItems(info.listbox!.listId), null, variant)
+        void structural(added.doc, `Added a ${info.listbox!.itemLabel}`, `item:${info.listbox!.listId}|${added.key}`)
+      }
+    : null
 
   /* ----- publishing ----- */
 

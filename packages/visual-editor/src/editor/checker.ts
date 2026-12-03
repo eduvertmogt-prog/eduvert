@@ -15,7 +15,7 @@ import type { PageDoc } from "../schema"
  * The server refuses to publish a revision without a passing result for exactly that revision.
  */
 
-export const CHECKER_VERSION = 5
+export const CHECKER_VERSION = 6
 export type CheckDevice = "desktop" | "tablet" | "mobile"
 export type IssueKind = "contrast" | "overlap" | "covered" | "overflow" | "clipped" | "empty" | "orphan" | "load" | "unverifiable" | "wording"
 
@@ -156,6 +156,11 @@ function intersection(a: Box, b: Box): number {
 }
 
 function visible(el: Element, win: Window): boolean {
+  // Content folded away (a closed <details>, content-visibility: hidden) is not rendered for visitors at all.
+  const check = (el as Element & { checkVisibility?: (o?: Record<string, boolean>) => boolean }).checkVisibility
+  if (check && !check.call(el, { contentVisibilityAuto: false, opacityProperty: false, visibilityProperty: true })) return false
+  const folded = el.closest("details:not([open])")
+  if (folded && !el.closest("summary")) return false
   const cs = win.getComputedStyle(el)
   if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return false
   let opacity = 1

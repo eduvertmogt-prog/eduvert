@@ -187,8 +187,7 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
           ) : null}
         </div>
       </div>
-      {info.lock ? <p className="vex-note">🔒 {LOCK_TEXT[info.lock]}</p> : null}
-      {info.note ? <p className="vex-note">{info.note}</p> : null}
+      {info.lock ? <p className="vex-note">🔒 {info.note || LOCK_TEXT[info.lock]}</p> : info.note ? <p className="vex-note">{info.note}</p> : null}
       {view === "tablet" ? <p className="vex-note">You're looking at the tablet width. On this site tablets use the mobile layout settings, so changes here also apply on phones.</p> : null}
 
       {item && itemActions ? (

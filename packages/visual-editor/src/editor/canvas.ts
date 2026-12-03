@@ -234,9 +234,15 @@ export class Canvas {
     el.textContent = (grouped ? count.toLocaleString("en-US") : String(count)) + suffix
   }
 
+  /**
+   * The element for an id. A component used several times on a page (one card design per item) gives every copy the
+   * same id; the copy staff clicked is the one shown as selected.
+   */
   element(id: string) {
+    if (this.picked?.isConnected && this.picked.dataset.ve === id) return this.picked
     return this.doc?.querySelector<HTMLElement>(`[data-ve="${CSS.escape(id)}"]`) ?? null
   }
+  private picked: HTMLElement | null = null
 
   /** Facts about an element the inspector shows: kind, label, lock, note and its current computed style. */
   describe(id: string): ElementFacts | null {
@@ -247,9 +253,21 @@ export class Canvas {
     const lockEl = el.closest<HTMLElement>("[data-ve-lock]")
     const lockAttr = lockEl?.dataset.veLock as ElementFacts["lock"] | undefined
     const rule = this.callbacks.locked(id)
-    const lock = rule?.lock ?? (lockAttr && (lockAttr === "geometry" || lockAttr === "all" || el.dataset.veLock === "content") ? lockAttr : null)
-    const note = [el.dataset.veNote ?? (lock && !rule ? lockEl?.dataset.veNote : undefined), rule?.why].filter(Boolean).join(" ")
-    const editable = textEditable(el) && lock !== "content" && lock !== "all"
+    // Copies of one component share an id: a style change applies to every copy, but their words come from each
+    // item and moving one would move all, so text and position stay as coded for these.
+    const copies = this.doc.querySelectorAll(`[data-ve="${CSS.escape(id)}"]`).length
+    const lock = rule?.lock ?? (lockAttr && (lockAttr === "geometry" || lockAttr === "all" || el.dataset.veLock === "content") ? lockAttr : null) ?? (copies > 1 ? "geometry" : null)
+    // One explanation, the most specific: the element's own note, else the rule's reason, else the scene's note.
+    const note =
+      el.dataset.veNote ||
+      rule?.why ||
+      (lock && lockEl ? lockEl.dataset.veNote : "") ||
+      (copies > 1
+        ? `This part repeats ${copies} times on the page (one design used for each item). Style changes apply to all ${copies}${el.dataset.veT === "lit" ? ", and so does a change to this fixed wording" : "; each one's words come from its item"}. Position stays as designed.`
+        : "")
+    // A fixed label in a repeated design ("Read more") can change for every copy at once; item words can't.
+    const sharedLabel = copies > 1 && el.dataset.veT === "lit"
+    const editable = textEditable(el) && lock !== "content" && lock !== "all" && (copies === 1 || sharedLabel)
     const group = el.dataset.veGroup
     const sentence = group
       ? Array.from(this.doc.querySelectorAll<HTMLElement>(`[data-ve-group="${CSS.escape(group)}"]`)).map((p) => p.textContent?.trim()).filter(Boolean).join(" ")
@@ -353,9 +371,15 @@ export class Canvas {
   reveal(id: string): boolean {
     const el = this.element(id)
     if (!el) return false
+    // Folded <details> around the element (a curriculum group) open directly.
+    let opened = false
+    for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])") ?? null) {
+      ;(d as HTMLDetailsElement).open = true
+      opened = true
+    }
     // Selecting anything in a closed item (its question, say) opens it, so its answer can be clicked next.
     const toggle = el.closest<HTMLElement>("[data-ve-item]")?.querySelector<HTMLElement>('[aria-expanded="false"]')
-    if (!toggle) return false
+    if (!toggle) return opened
     // The editor normally swallows clicks on the page; let this one through to the item's own toggle.
     this.passClick = true
     try {
@@ -544,7 +568,9 @@ export class Canvas {
     event.stopPropagation()
     const el = this.target(event)
     const id = el?.dataset.ve ?? null
-    if (id !== this.selectedId) {
+    const otherCopy = Boolean(el && id === this.selectedId && el !== this.picked)
+    this.picked = el
+    if (id !== this.selectedId || otherCopy) {
       this.select(id)
       this.callbacks.onSelect(id)
     }
