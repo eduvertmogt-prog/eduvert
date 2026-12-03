@@ -167,7 +167,8 @@ describe("contrast maths (WCAG 2.2)", () => {
     assert.equal(requiredContrast(19, 700), 3)
     assert.deepEqual(over(parseColor("rgba(0, 0, 0, 0.5)")!, WHITE), { r: 127.5, g: 127.5, b: 127.5, a: 1 })
     assert.equal(gradientColors("linear-gradient(rgb(1, 2, 3) 0%, rgba(4, 5, 6, 0.5) 100%)").length, 2)
-    assert.equal(parseColor("color(srgb 1 0 0)"), null)
+    assert.deepEqual(parseColor("color(srgb 1 0 0 / 0.5)"), { r: 255, g: 0, b: 0, a: 0.5 }, "color-mix() results are measured too")
+    assert.equal(parseColor("color(display-p3 1 0 0)"), null, "wide-gamut colours are reported as not measurable")
   })
 })
 
@@ -206,5 +207,51 @@ describe("build plugin: automatic element preparation", async () => {
     assert.doesNotMatch(out, /<div data-ve=/)
     assert.doesNotMatch(out, /<path data-ve|<input data-ve/)
     assert.match(out, /<p data-ve=\{"demo-card\.box\.p1"\} data-ve-a="">Hi <b/)
+  })
+})
+
+describe("blog posts: markup and import", async () => {
+  const { parseInline, numberedStart, postFromDoc, postToDoc } = await import("../post.ts")
+  const { htmlToBlocks } = await import("../post-import.ts")
+  test("inline markup: bold, italic, links, bold links, line breaks; unsafe links lose their address", () => {
+    assert.deepEqual(parseInline("A **b** *c* [d](/e) [**f**](https://x.test/g)\nh"), [
+      { type: "text", text: "A " },
+      { type: "strong", text: "b" },
+      { type: "text", text: " " },
+      { type: "em", text: "c" },
+      { type: "text", text: " " },
+      { type: "link", text: "d", href: "/e" },
+      { type: "text", text: " " },
+      { type: "link", text: "f", href: "https://x.test/g", strong: true },
+      { type: "br", text: "" },
+      { type: "text", text: "h" },
+    ])
+    assert.deepEqual(parseInline("[x](javascript:alert(1))"), [{ type: "text", text: "x" }, { type: "text", text: ")" }])
+    assert.deepEqual(parseInline("**Talk to [our team](/contact) now**"), [
+      { type: "strong", text: "Talk to " },
+      { type: "link", text: "our team", href: "/contact", strong: true },
+      { type: "strong", text: " now" },
+    ], "links inside bold text keep working")
+  })
+  test("WordPress HTML becomes blocks without any HTML; numbering, bold links and line breaks survive", () => {
+    const blocks = htmlToBlocks(`<div class="e-con"><h2 class="wp-block-heading"><strong>Why</strong></h2>
+      <p class="wp-block-paragraph">See <a href="/study-abroad"><strong>our advisers</strong></a>,
+      now.<br>Next line <script>alert(1)</script></p><ol start="7"><li>Seven</li><li>Eight</li></ol>
+      <figure class="wp-block-table"><table><tr><td>A</td><td>B|C</td></tr></table></figure><h5>Tiny</h5><iframe src="x"></iframe></div>`)
+    assert.deepEqual(blocks, [
+      { kind: "heading", text: "Why" },
+      { kind: "paragraph", text: "See [**our advisers**](/study-abroad), now.\nNext line" },
+      { kind: "numbered", text: "7. Seven\nEight" },
+      { kind: "table", text: "A | B/C" },
+      { kind: "minorheading", text: "Tiny" },
+    ])
+    assert.deepEqual(numberedStart("7. Seven\nEight"), { start: 7, items: ["Seven", "Eight"] })
+  })
+  test("a post document round-trips, and a new post starts with placeholder words", () => {
+    const doc = postToDoc({ title: "T", summary: "S", category: "C", date: "2026-12-03", image: null, blocks: [{ kind: "paragraph", text: "P" }, { kind: "list", text: "a\nb" }] })
+    const post = postFromDoc(doc)
+    assert.equal(post.title, "T")
+    assert.deepEqual(post.blocks.map((b) => [b.key, b.kind, b.text]), [["n1", "paragraph", "P"], ["n2", "list", "a\nb"]])
+    assert.equal(postFromDoc(null).blocks.length, 1)
   })
 })

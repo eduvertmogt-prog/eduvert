@@ -1,0 +1,199 @@
+import type { DocRules, ListItem, ListRule, PageDoc } from "./schema"
+
+/**
+ * Blog posts in the editor. A post is a document (key "page:<posts prefix>/<slug>") whose content is elements and one
+ * list of body blocks, edited on the canvas like any page and rendered by each site with its own article design:
+ *
+ *   post.title · post.summary · post.category · post.date (YYYY-MM-DD) · post.image (cover photo, src + alt)
+ *   post.body — items of these kinds, each with its words in "post.body.<key>.text" (images: "post.body.<key>.image"):
+ *
+ * Paragraphs, list lines, table cells and quotes may use a small, safe markup — **bold**, *italic*, [words](address) —
+ * so links survive import and editing without allowing any HTML. Lists: one item per line. Tables: one row per line,
+ * cells separated by " | ". Anything the importer can't map becomes a paragraph of plain text (never dropped, never
+ * raw HTML), so an unknown block can't break the editor or the page.
+ */
+export const POST_BLOCKS = ["paragraph", "heading", "subheading", "minorheading", "list", "numbered", "quote", "table", "image"] as const
+export type PostBlockKind = (typeof POST_BLOCKS)[number]
+
+export const POST_BLOCK_LABEL: Record<PostBlockKind, string> = {
+  paragraph: "paragraph",
+  heading: "heading",
+  subheading: "small heading",
+  minorheading: "smallest heading",
+  list: "bulleted list",
+  numbered: "numbered list",
+  quote: "quote",
+  table: "table",
+  image: "image",
+}
+
+export const POST_BODY: ListRule = {
+  min: 1,
+  max: 400,
+  variants: [...POST_BLOCKS],
+  fields: { text: { max: 8000, required: true } },
+  why: "A post needs at least one block.",
+}
+
+export const POST_RULES: DocRules = {
+  elements: {
+    "post.title": { text: { max: 140, required: true } },
+    "post.summary": { text: { max: 320, required: true } },
+    "post.category": { text: { max: 40, required: true } },
+    "post.date": { text: { max: 10, required: true }, why: "Write the date as YYYY-MM-DD, for example 2026-12-03." },
+  },
+  lists: { "post.body": POST_BODY },
+}
+
+export interface PostBlock {
+  key: string
+  kind: PostBlockKind
+  text: string
+  image?: { src: string; alt: string }
+}
+
+export interface Post {
+  title: string
+  summary: string
+  category: string
+  date: string
+  image: { src: string; alt: string } | null
+  blocks: PostBlock[]
+}
+
+const STARTER: Record<PostBlockKind, string> = {
+  paragraph: "Write the paragraph here. Use **bold**, *italic* and [a link](/contact) where they help.",
+  heading: "A section heading",
+  subheading: "A smaller heading",
+  minorheading: "A minor heading",
+  list: "First point\nSecond point\nThird point",
+  numbered: "First step\nSecond step\nThird step",
+  quote: "A short quote worth highlighting.",
+  table: "Column one | Column two\nA value | Another value",
+  image: "",
+}
+
+/** The post a document describes (new posts start with placeholder words that staff replace). */
+export function postFromDoc(doc: PageDoc | null): Post {
+  const el = doc?.elements ?? {}
+  const text = (id: string, fallback: string) => el[id]?.text ?? fallback
+  const items: ListItem[] = doc?.lists?.["post.body"]?.items ?? [{ key: "n1", variant: "paragraph" }]
+  const blocks = items.map((item) => {
+    const kind = (POST_BLOCKS as readonly string[]).includes(item.variant ?? "") ? (item.variant as PostBlockKind) : "paragraph"
+    const image = el[`post.body.${item.key}.image`]
+    return {
+      key: item.key,
+      kind,
+      text: text(`post.body.${item.key}.text`, STARTER[kind]),
+      ...(kind === "image" ? { image: { src: image?.src ?? "", alt: image?.alt ?? "" } } : {}),
+    }
+  })
+  const cover = el["post.image"]
+  return {
+    title: text("post.title", "A new post"),
+    summary: text("post.summary", "One or two sentences that tell readers what this post is about."),
+    category: text("post.category", "Guides"),
+    date: text("post.date", new Date().toISOString().slice(0, 10)),
+    image: cover?.src ? { src: cover.src, alt: cover.alt ?? "" } : null,
+    blocks,
+  }
+}
+
+/* ---------- inline markup ---------- */
+
+export type Inline = { type: "text" | "strong" | "em"; text: string } | { type: "link"; text: string; href: string; strong?: boolean } | { type: "br"; text: "" }
+
+/** Only site paths and web addresses; anything else is shown as plain words. */
+export function safeHref(href: string): string | null {
+  const h = href.trim()
+  if (h.startsWith("/") && !h.startsWith("//")) return h
+  if (/^https?:\/\/[^\s"'<>]+$/i.test(h)) return h
+  if (/^mailto:[^\s"'<>]+$/i.test(h)) return h
+  return null
+}
+
+/**
+ * **bold**, *italic*, [words](address) and [**bold words**](address) → inline parts; a line break inside a paragraph
+ * (or <br> inside a list item or table cell) stays a line break. Unmatched markers stay as typed.
+ */
+export function parseInline(source: string): Inline[] {
+  const out: Inline[] = []
+  // In a list item or table cell (one per line) a line break is written <br>; it is only ever read as a line break.
+  const lines = source.split(/\n|<br\s*\/?>/i)
+  if (lines.length > 1) {
+    lines.forEach((line, i) => {
+      if (i) out.push({ type: "br", text: "" })
+      out.push(...parseInline(line))
+    })
+    return out
+  }
+  // Links first, so [**bold words**](address) is one bold link rather than bold text with brackets.
+  const re = /\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*/g
+  let last = 0
+  for (let m = re.exec(source); m; m = re.exec(source)) {
+    if (m.index > last) out.push({ type: "text", text: source.slice(last, m.index) })
+    // Bold or italic words may contain links: the link keeps the emphasis.
+    if (m[3] !== undefined) out.push(...parseInline(m[3]).map((p): Inline => (p.type === "link" ? { ...p, strong: true } : p.type === "text" || p.type === "em" ? { type: "strong", text: p.text } : p)))
+    else if (m[4] !== undefined) out.push(...parseInline(m[4]).map((p): Inline => (p.type === "text" ? { type: "em", text: p.text } : p)))
+    else {
+      const href = safeHref(m[2])
+      const bold = /^\*\*[^*]+\*\*$/.test(m[1])
+      const words = bold ? m[1].slice(2, -2) : m[1]
+      out.push(href ? { type: "link", text: words, href, ...(bold ? { strong: true } : {}) } : { type: "text", text: words })
+    }
+    last = m.index + m[0].length
+  }
+  if (last < source.length) out.push({ type: "text", text: source.slice(last) })
+  return out
+}
+
+/** The reverse, for importing structured articles. */
+export function toMarkup(parts: { type: string; text: string; href?: string }[]): string {
+  return parts
+    .map((p) => (p.type === "strong" ? `**${p.text}**` : p.type === "emphasis" || p.type === "em" ? `*${p.text}*` : p.type === "link" && p.href ? `[${p.text}](${p.href})` : p.text))
+    .join("")
+}
+
+export const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean)
+
+/** A numbered list that continues an earlier one starts with its first number: "7. Seventh item". */
+export function numberedStart(text: string): { start: number | undefined; items: string[] } {
+  const items = lines(text)
+  const m = /^(\d{1,3})\.\s+/.exec(items[0] ?? "")
+  if (!m || m[1] === "1") return { start: undefined, items: m ? [items[0].slice(m[0].length), ...items.slice(1)] : items }
+  return { start: Number(m[1]), items: [items[0].slice(m[0].length), ...items.slice(1)] }
+}
+export const tableRows = (text: string) => lines(text).map((row) => row.split(" | ").map((c) => c.trim()))
+
+/** Heading anchors for a contents list: "Why it matters" → "why-it-matters" (unique within the post). */
+export function headingIds(blocks: PostBlock[]): Map<string, string> {
+  const ids = new Map<string, string>()
+  const used = new Set<string>()
+  for (const b of blocks) {
+    if (b.kind !== "heading" && b.kind !== "subheading" && b.kind !== "minorheading") continue
+    let id = b.text.toLowerCase().replace(/<[^>]*>|\*|\[|\]\([^)]*\)/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "section"
+    for (let n = 2; used.has(id); n++) id = `${id.replace(/-\d+$/, "")}-${n}`
+    used.add(id)
+    ids.set(b.key, id)
+  }
+  return ids
+}
+
+/** A post as a document (used by the importer). */
+export function postToDoc(post: Omit<Post, "blocks"> & { blocks: Omit<PostBlock, "key">[] }): PageDoc {
+  const elements: PageDoc["elements"] = {
+    "post.title": { text: post.title },
+    "post.summary": { text: post.summary },
+    "post.category": { text: post.category },
+    "post.date": { text: post.date },
+    ...(post.image?.src ? { "post.image": { src: post.image.src, alt: post.image.alt } } : {}),
+  }
+  const items: ListItem[] = []
+  post.blocks.forEach((b, i) => {
+    const key = `n${i + 1}`
+    items.push({ key, variant: b.kind })
+    if (b.kind === "image") elements[`post.body.${key}.image`] = { src: b.image?.src ?? "", alt: b.image?.alt ?? "" }
+    else elements[`post.body.${key}.text`] = { text: b.text }
+  })
+  return { v: 2, elements, lists: { "post.body": { items } } }
+}

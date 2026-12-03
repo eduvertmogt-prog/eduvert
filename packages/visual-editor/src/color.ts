@@ -21,6 +21,13 @@ export function parseColor(css: string | null | undefined): RGBA | null {
     const h = hex[1].length === 3 ? hex[1].split("").map((c) => c + c).join("") : hex[1]
     return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16), a: 1 }
   }
+  // Browsers report colours made with color-mix() (and some others) as color(srgb r g b / a), channels from 0 to 1.
+  const srgb = /^color\(srgb\s+([\d.e-]+)\s+([\d.e-]+)\s+([\d.e-]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/.exec(value)
+  if (srgb) {
+    const alpha = srgb[4] === undefined ? 1 : srgb[4].endsWith("%") ? Number(srgb[4].slice(0, -1)) / 100 : Number(srgb[4])
+    const ch = (v: string) => Math.max(0, Math.min(255, Number(v) * 255))
+    return { r: ch(srgb[1]), g: ch(srgb[2]), b: ch(srgb[3]), a: Math.max(0, Math.min(1, alpha)) }
+  }
   const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(value)
   if (!m) return null
   const alpha = m[4] === undefined ? 1 : m[4].endsWith("%") ? Number(m[4].slice(0, -1)) / 100 : Number(m[4])

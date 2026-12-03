@@ -2,6 +2,8 @@
 
 import type { ReactNode } from "react"
 import type { Device, LookStyle, PageDoc } from "../schema"
+import { parseColor } from "../color"
+import { POST_BLOCK_LABEL } from "../post"
 import { SITE } from "../../site"
 import type { ElementFacts } from "./canvas"
 import { geoOf, lookValue, resetElement, setContent, setGeo, setLook } from "./doc-ops"
@@ -35,10 +37,10 @@ interface Props {
 }
 
 const toHex = (css: string) => {
-  const m = css.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/)
-  if (!m) return ""
-  if (m[4] !== undefined && Number(m[4]) === 0) return "transparent"
-  return `#${[m[1], m[2], m[3]].map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`
+  const c = parseColor(css)
+  if (!c) return ""
+  if (c.a === 0) return "transparent"
+  return `#${[c.r, c.g, c.b].map((n) => Math.round(n).toString(16).padStart(2, "0")).join("")}`
 }
 const pxNumber = (css: string) => {
   const n = parseFloat(css)
@@ -141,6 +143,9 @@ function Choice<T extends string>({ value, options, onChange }: { value: T | und
   )
 }
 
+/** Plain names for item types (blog post blocks); other lists show their own words. */
+const variantLabel = (v: string) => (POST_BLOCK_LABEL as Record<string, string>)[v] ?? v
+
 const LOCK_TEXT: Record<string, string> = {
   content: "The words or number here are set by the site (for example a fee or a course name the CRM uses). You can still change its look, position and size.",
   geometry: "Position and size are locked: this element is part of a scroll animation that measures where things are. You can still change its words and look.",
@@ -207,7 +212,7 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
             {item.variants.length > 1 ? (
               item.variants.map((v) => (
                 <button key={v} type="button" className="vex-btn small" disabled={item.count >= item.max} onClick={() => itemActions.add(v)}>
-                  + {v}
+                  + {variantLabel(v)}
                 </button>
               ))
             ) : (
@@ -231,7 +236,7 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
             {info.listbox.variants.length > 1 ? (
               info.listbox.variants.map((v) => (
                 <button key={v} type="button" className="vex-btn small" disabled={info.listbox!.count >= info.listbox!.max} onClick={() => addToList(v)}>
-                  + {v}
+                  + {variantLabel(v)}
                 </button>
               ))
             ) : (
@@ -250,11 +255,22 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
         <Section title="Text">
           <textarea
             className="vex-textarea"
-            rows={3}
             value={currentText}
             maxLength={info.max ?? undefined}
-            onChange={(event) => change(setContent(doc, id, { text: event.target.value.replace(/\s+/g, " ") }), `Edit ${info.label}`, `${id}:text`)}
+            rows={info.format === "lines" || info.format === "table" ? 6 : 3}
+            onChange={(event) => {
+              // Lists and tables keep one item or row per line; other text is one line.
+              // Post text keeps line breaks (list items, table rows, or a line break inside a paragraph).
+              const value = info.format ? event.target.value.replace(/[^\S\n]+/g, " ") : event.target.value.replace(/\s+/g, " ")
+              change(setContent(doc, id, { text: value }), `Edit ${info.label}`, `${id}:text`)
+            }}
           />
+          {info.format ? (
+            <p className="vex-muted">
+              {info.format === "lines" ? "One item per line (<br> for a line break inside one). " : info.format === "table" ? "One row per line; separate cells with “ | ”. " : "A new line is a line break. "}
+              **bold**, *italic*, [link words](/address).
+            </p>
+          ) : null}
           <p className={`vex-muted${info.max && currentText.length > info.max * 0.9 ? " warn" : ""}`}>
             {info.max ? `${currentText.length} of ${info.max} characters. ` : ""}
             <button type="button" className="vex-link" onClick={startTyping}>

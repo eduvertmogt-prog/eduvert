@@ -84,7 +84,7 @@ export const docsRoute = {
     const body = await bodyOf(request)
     const kind = body.kind === "post" ? "post" : "composed"
     const sections = Array.isArray(body.sections) ? (body.sections as SectionRef[]) : []
-    const info = await createDoc(staff, kind, body.title, body.slug, sections)
+    const info = await createDoc(staff, kind, body.title, body.slug, sections, kind === "post" ? body.doc : undefined)
     return json({ key: info.key })
   }),
   /** Delete a page or post made in the editor (must be unpublished). */

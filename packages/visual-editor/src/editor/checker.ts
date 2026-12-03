@@ -15,7 +15,7 @@ import type { PageDoc } from "../schema"
  * The server refuses to publish a revision without a passing result for exactly that revision.
  */
 
-export const CHECKER_VERSION = 6
+export const CHECKER_VERSION = 7
 export type CheckDevice = "desktop" | "tablet" | "mobile"
 export type IssueKind = "contrast" | "overlap" | "covered" | "overflow" | "clipped" | "empty" | "orphan" | "load" | "unverifiable" | "wording"
 
@@ -475,6 +475,8 @@ export function wordingProblems(sentence: string): { severity: "block" | "warn";
 
 export async function runChecks(options: {
   path: string
+  /** Extra query for the draft render (template pairings: which half is the draft). */
+  draftQuery?: string
   widths: Record<CheckDevice, number>
   draft: PageDoc
   live: PageDoc | null
@@ -496,7 +498,7 @@ export async function runChecks(options: {
     let liveFrame: HTMLIFrameElement | null = null
     try {
       ;[draftFrame, liveFrame] = await Promise.all([
-        loadFrame(`${options.path}${sep}ve=check&src=draft&w=${width}`, width, HEIGHTS[device]),
+        loadFrame(`${options.path}${sep}ve=check&${options.draftQuery ?? "src=draft"}&w=${width}`, width, HEIGHTS[device]),
         loadFrame(`${options.path}${sep}ve=check&src=base&w=${width}`, width, HEIGHTS[device]),
       ])
       const draft = await snapshot(draftFrame, device)

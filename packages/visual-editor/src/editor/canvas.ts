@@ -7,6 +7,8 @@
  * Clicks on links and buttons are intercepted while editing, so the page's own handlers (dialogs, navigation) don't run.
  */
 
+import { lines, numberedStart, parseInline, tableRows } from "../post"
+
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw"
 
 export interface GeometryChange {
@@ -36,6 +38,8 @@ export interface ElementFacts {
   label: string
   auto: boolean
   lock: "content" | "geometry" | "all" | null
+  /** Blog post text with formatting: "inline" (bold, italic, links), "lines" (a list), "table". */
+  format: "inline" | "lines" | "table" | null
   textEditable: boolean
   note: string
   max: number | null
@@ -68,7 +72,61 @@ export function friendlyLabel(el: HTMLElement): string {
 }
 
 /** Text staff may retype: hand-prepared text, or auto-prepared elements whose content is only text right now. */
+/**
+ * Blog post text with a little formatting (see ve/core/post.ts): shown live as the visitor page will show it, built
+ * with DOM calls only (never HTML strings). The renderer marks the element with data-ve-format ("inline", "lines" for
+ * a list, "table") and the classes its parts use (data-ve-cls-strong, -link, -cell).
+ */
+function renderFormatted(el: HTMLElement, text: string) {
+  const doc = el.ownerDocument
+  const inline = (parent: HTMLElement, source: string) => {
+    for (const part of parseInline(source)) {
+      if (part.type === "text") parent.appendChild(doc.createTextNode(part.text))
+      else if (part.type === "br") parent.appendChild(doc.createElement("br"))
+      else {
+        const node = doc.createElement(part.type === "strong" ? "strong" : part.type === "em" ? "em" : "a")
+        if (part.type === "link" && part.strong) {
+          const b = doc.createElement("strong")
+          b.textContent = part.text
+          if (el.dataset.veClsStrong) b.className = el.dataset.veClsStrong
+          node.appendChild(b)
+        } else node.textContent = part.text
+        const cls = part.type === "strong" ? el.dataset.veClsStrong : part.type === "link" ? el.dataset.veClsLink : undefined
+        if (cls) node.className = cls
+        if (part.type === "link") node.setAttribute("href", part.href)
+        parent.appendChild(node)
+      }
+    }
+  }
+  el.dataset.veSource = text
+  el.replaceChildren()
+  if (el.dataset.veFormat === "lines") {
+    const numbered = el.tagName === "OL" ? numberedStart(text) : null
+    if (numbered?.start) el.setAttribute("start", String(numbered.start))
+    else el.removeAttribute("start")
+    for (const line of numbered ? numbered.items : lines(text)) {
+      const li = doc.createElement("li")
+      inline(li, line)
+      el.appendChild(li)
+    }
+  } else if (el.dataset.veFormat === "table") {
+    const body = doc.createElement("tbody")
+    for (const row of tableRows(text)) {
+      const tr = doc.createElement("tr")
+      for (const cell of row) {
+        const td = doc.createElement("td")
+        if (el.dataset.veClsCell) td.className = el.dataset.veClsCell
+        inline(td, cell)
+        tr.appendChild(td)
+      }
+      body.appendChild(tr)
+    }
+    el.appendChild(body)
+  } else inline(el, text)
+}
+
 function textEditable(el: HTMLElement) {
+  if (el.dataset.veFormat) return el.dataset.veLock !== "content" && el.dataset.veLock !== "all"
   if (el.dataset.veLock === "content" || el.dataset.veLock === "all") return false
   const kind = el.dataset.veKind
   if (kind === "text" || kind === "button") return true
@@ -210,7 +268,12 @@ export class Canvas {
 
   setText(id: string, text: string) {
     const el = this.element(id)
-    if (el && el !== this.editing && el.textContent !== text) el.textContent = text
+    if (!el || el === this.editing) return
+    if (el.dataset.veFormat) {
+      if (el.dataset.veSource !== text) renderFormatted(el, text)
+      return
+    }
+    if (el.textContent !== text) el.textContent = text
   }
 
   setImage(id: string, src: string, alt: string) {
@@ -302,7 +365,8 @@ export class Canvas {
       item,
       listbox,
       note,
-      text: el.textContent ?? "",
+      text: el.dataset.veSource ?? el.textContent ?? "",
+      format: (el.dataset.veFormat as ElementFacts["format"]) ?? null,
       image: (el.tagName === "IMG" ? (el as HTMLImageElement) : el.querySelector("img"))?.getAttribute("src") ?? "",
       alt: (el.tagName === "IMG" ? (el as HTMLImageElement) : el.querySelector("img"))?.alt ?? "",
       count: el.dataset.count ? Number(el.dataset.count) : undefined,

@@ -53,7 +53,7 @@ function PasswordField({ name, label, autoComplete, hint, error }: { name: strin
   );
 }
 
-export function SignInForm({ notice = "" }: { notice?: string }) {
+export function SignInForm({ notice = "", next }: { notice?: string; next?: string }) {
   const router = useRouter();
   const [error, setError] = useState(notice);
   const [busy, setBusy] = useState(false);
@@ -65,6 +65,11 @@ export function SignInForm({ notice = "" }: { notice?: string }) {
     setError("");
     const reply = await post("sign-in/email", { email: String(data.get("email") ?? "").trim(), password: String(data.get("password") ?? ""), rememberMe: true });
     if (reply.ok) {
+      // Back to the website editor sign-in step: a full page load, because it leaves the CRM for the website.
+      if (next) {
+        window.location.assign(next);
+        return;
+      }
       router.replace("/admin");
       router.refresh();
       return;

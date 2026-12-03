@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { buildCss } from "../css"
+import { mergeDocs } from "../merge"
+import { POST_RULES } from "../post"
 import { DocError, emptyDoc, effectiveRules, ruleFor, validateDoc, type Device, type ListItem, type PageDoc } from "../schema"
 import { CSS_RULES, LIBRARY, SITE, SITE_RULES } from "../../site"
 import { Canvas, friendlyLabel, type GeometryChange } from "./canvas"
@@ -41,6 +43,10 @@ interface PageState {
   kind: "fixed" | "template" | "composed" | "post"
   title: string
   path: string | null
+  /** Built on this shared template ("course"). */
+  template?: string
+  /** For a template: the pages built on it. */
+  usedBy?: string[]
   draft: PageDoc
   rev: number
   draftUpdatedAt: string | null
@@ -51,6 +57,7 @@ interface PageState {
   published: PageDoc | null
   check: { rev: number; blocking: number; warnings: number; at: string; by: string | null; fresh: boolean } | null
   draftNotes?: { removed: string[]; problems: string[] }
+  companion?: PageDoc | null
 }
 interface DocSummary {
   key: string
@@ -82,6 +89,16 @@ type View = "desktop" | "tablet" | "mobile"
 const VIEW_WIDTH: Record<View, number> = { desktop: SITE.checkWidths.desktop, tablet: SITE.checkWidths.tablet, mobile: SITE.checkWidths.mobile }
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""
+/**
+ * Which half of a template pairing each render shows. Editing a page built on a template: the page's draft over the
+ * template's live design. Editing a template: the template's draft under the sample page's live content.
+ */
+function pairing(state: { kind: string; template?: string }) {
+  if (state.kind === "template") return { edit: "&psrc=live&tsrc=draft", draft: "src=live&tsrc=draft", live: "src=live&tsrc=live" }
+  if (state.template) return { edit: "&tsrc=live", draft: "src=draft&tsrc=live", live: "src=live&tsrc=live" }
+  return { edit: "", draft: "src=draft", live: "src=live" }
+}
+
 const KIND_LABEL: Record<string, string> = { draft: "Draft saved", published: "Published", unpublished: "Unpublished", restored: "Restored to draft" }
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -228,7 +245,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
 
   const dirty = useMemo(() => JSON.stringify(doc) !== JSON.stringify(saved), [doc, saved])
   const say = (text: string, tone: "ok" | "error" | "info" = "info") => setMessage({ text, tone })
-  const rules = useMemo(() => effectiveRules(doc, state ? (SITE_RULES.docs[state.key]?.rules ?? (state.kind === "composed" ? SITE_RULES.composedRules : state.kind === "post" ? SITE_RULES.postRules : undefined)) : undefined, SITE_RULES.site), [doc, state])
+  const rules = useMemo(() => effectiveRules(doc, state ? (SITE_RULES.docs[state.key]?.rules ?? (state.kind === "composed" ? SITE_RULES.composedRules : state.kind === "post" ? POST_RULES : undefined)) : undefined, SITE_RULES.site), [doc, state])
   const rulesRef = useRef(rules)
   rulesRef.current = rules
 
@@ -260,7 +277,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
       const isCounter = el.dataset.veKind === "counter"
       const textual = el.dataset.veKind === "text" || el.dataset.veKind === "button" || el.dataset.veT !== undefined
       map.set(id, {
-        text: textual ? (el.textContent ?? "").replace(/\s+/g, " ").trim() : undefined,
+        text: textual ? (el.dataset.veSource ?? (el.textContent ?? "").replace(/\s+/g, " ").trim()) : undefined,
         src: img?.getAttribute("src") ?? undefined,
         alt: img?.getAttribute("alt") ?? undefined,
         count: isCounter && el.dataset.count ? Number(el.dataset.count) : undefined,
@@ -317,7 +334,10 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const applyToCanvas = useCallback((next: PageDoc) => {
     const c = canvas.current
     if (!c) return
-    c.setCss(buildCss(next, CSS_RULES))
+    // Shown over (or under) the other half of a template pairing, as visitors will see them together.
+    const st = stateRef.current
+    const shown = st?.kind === "template" ? mergeDocs(next, st.companion ?? null) : st?.template ? mergeDocs(st.companion ?? null, next) : next
+    c.setCss(buildCss(shown, CSS_RULES))
     for (const [id, original] of originals.current) {
       const element = next.elements[id]
       const has = element?.text !== undefined || element?.src !== undefined || element?.count !== undefined || element?.suffix !== undefined || element?.alt !== undefined
@@ -571,7 +591,9 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
       el.dataset.veVariant ? { key: el.dataset.veItem!, variant: el.dataset.veVariant } : { key: el.dataset.veItem! },
     )
   }
-  const itemActions: ListActions | null = info?.item
+  // List buttons only where this document may change that list (a shared template's design can't add items).
+  const listAllowed = (listId: string) => Boolean(ruleFor(rulesRef.current.lists, listId))
+  const itemActions: ListActions | null = info?.item && listAllowed(info.item.listId)
     ? {
         move: (delta) => void structural(moveItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, delta), delta < 0 ? "Moved up" : "Moved down"),
         remove: () => {
@@ -595,7 +617,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
         },
       }
     : null
-  const addToList = info?.listbox
+  const addToList = info?.listbox && listAllowed(info.listbox.listId)
     ? (variant?: string) => {
         const added = addItem(docRef.current, info.listbox!.listId, currentItems(info.listbox!.listId), null, variant)
         void structural(added.doc, `Added a ${info.listbox!.itemLabel}`, `item:${info.listbox!.listId}|${added.key}`)
@@ -878,7 +900,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
               key={frameKey}
               ref={iframe}
               title="Page being edited"
-              src={`${state.path}?ve=edit&f=${frameKey}`}
+              src={`${state.path}?ve=edit${pairing(state).edit}&f=${frameKey}`}
               onLoad={onFrameLoad}
               style={{ width: frameWidth, height: frameHeight, transform: `scale(${scale})` }}
             />
@@ -1021,7 +1043,18 @@ function ReviewPanel({
   useEffect(() => {
     let cancelled = false
     if (!state.path) return
-    runChecks({ path: state.path, widths: SITE.checkWidths, draft: state.draft, live: state.published, edited: editedIds(null, state.draft), onProgress: (t) => !cancelled && setProgress(t) })
+    // A template changes every page built on it: check each of them, not just the sample.
+    const paths = state.kind === "template" && state.usedBy?.length ? state.usedBy : [state.path]
+    const run = async () => {
+      const reports = []
+      for (const path of paths) {
+        const r = await runChecks({ path, draftQuery: pairing(state).draft, widths: SITE.checkWidths, draft: state.draft, live: state.published, edited: editedIds(null, state.draft), onProgress: (t) => !cancelled && setProgress(paths.length > 1 ? `${path}: ${t}` : t) })
+        reports.push(paths.length > 1 ? { ...r, issues: r.issues.map((i) => ({ ...i, label: `${i.label} (on ${path})` })) } : r)
+      }
+      const [first, ...rest] = reports
+      return rest.reduce((all, r) => ({ ...all, issues: [...all.issues, ...r.issues.filter((i) => i.kind !== "orphan")], durationMs: all.durationMs + r.durationMs, stats: { texts: all.stats.texts + r.stats.texts, controls: all.stats.controls + r.stats.controls, boxes: all.stats.boxes + r.stats.boxes } }), first)
+    }
+    run()
       .then(async (r) => {
         if (cancelled) return
         setReport(r)
@@ -1180,7 +1213,7 @@ function ReviewPanel({
                       ref={which === "live" ? liveRef : draftRef}
                       key={`${which}-${compareView}`}
                       title={which === "live" ? "Live page" : "Draft"}
-                      src={`${state.path}?ve=check&src=${which}&w=${width}`}
+                      src={`${state.path}?ve=check&${pairing(state)[which]}&w=${width}`}
                       style={{ width, height: 640 / compareScale, transform: `scale(${compareScale})` }}
                     />
                   </div>
@@ -1407,14 +1440,16 @@ function NewPageDialog({ onClose, onCreated }: { onClose(): void; onCreated(key:
   const [title, setTitle] = useState("")
   const [slug, setSlug] = useState("")
   const [touched, setTouched] = useState(false)
-  const [starter, setStarter] = useState<"landing" | "blank">("landing")
+  const [starter, setStarter] = useState<"landing" | "blank" | "post">("landing")
   const [error, setError] = useState("")
+  const isPost = starter === "post"
   const create = async (event: FormEvent) => {
     event.preventDefault()
     setError("")
     const types = starter === "landing" ? ["hero", "text", "cards", "faq", "cta"] : ["hero"]
     try {
-      const { key } = await api<{ key: string }>("/edit/api/docs", { method: "POST", body: JSON.stringify({ kind: "composed", title, slug, sections: types.map((type, i) => ({ id: `s${i + 1}`, type })) }) })
+      const body = isPost ? { kind: "post", title, slug } : { kind: "composed", title, slug, sections: types.map((type, i) => ({ id: `s${i + 1}`, type })) }
+      const { key } = await api<{ key: string }>("/edit/api/docs", { method: "POST", body: JSON.stringify(body) })
       onCreated(key)
     } catch (e) {
       setError((e as Error).message)
@@ -1447,7 +1482,7 @@ function NewPageDialog({ onClose, onCreated }: { onClose(): void; onCreated(key:
           <label className="vex-row">
             <span className="vex-row-label">Web address</span>
             <span className="vex-prefix">
-              {SITE_RULES.composedPrefix}/
+              {isPost ? (SITE_RULES as { postPrefix?: string }).postPrefix ?? "/blog" : SITE_RULES.composedPrefix}/
               <input
                 className="vex-text"
                 required
@@ -1467,6 +1502,9 @@ function NewPageDialog({ onClose, onCreated }: { onClose(): void; onCreated(key:
             </label>
             <label className="vex-check">
               <input type="radio" checked={starter === "blank"} onChange={() => setStarter("blank")} /> Just a hero section
+            </label>
+            <label className="vex-check">
+              <input type="radio" checked={isPost} onChange={() => setStarter("post")} /> A blog post (in the site's article design)
             </label>
           </fieldset>
           <p className="vex-muted">The page is not live until it is reviewed and published. Until then its address shows “page not found”.</p>

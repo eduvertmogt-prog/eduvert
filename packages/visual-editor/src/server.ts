@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers"
 import { cookies } from "next/headers"
 import { conformDoc, DocError, emptyDoc, upgradeDoc, validateDoc, type DocRules, type PageDoc, type SectionRef } from "./schema"
 import { SITE, SITE_RULES } from "../site"
+import { postFromDoc, POST_RULES } from "./post"
 
 /**
  * Visual editor, server side. Shared by both sites (packages/visual-editor).
@@ -64,7 +65,7 @@ const SESSION_COOKIE = "ve_session"
 const SESSION_HOURS = 8
 /** A publish check is only valid for this long, and only for the exact draft revision it checked. */
 const CHECK_VALID_MINUTES = 60
-export const CHECKER_VERSION = 6
+export const CHECKER_VERSION = 7
 
 export class HttpError extends Error {
   status: number
@@ -231,6 +232,7 @@ export interface DocInfo {
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,8}$/
+const POST_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,24}$/
 export const pageKey = (path: string) => `page:${path}`
 
 /** A document key from an API request, checked against what exists. */
@@ -245,7 +247,7 @@ export async function docInfo(key: unknown): Promise<DocInfo> {
     )
     if (row) {
       const path = key.slice(5)
-      const rules = row.kind === "composed" ? SITE_RULES.composedRules : SITE_RULES.postRules
+      const rules = row.kind === "composed" ? SITE_RULES.composedRules : POST_RULES
       return { key, kind: row.kind, title: row.title, path, rules, template: row.template ?? undefined }
     }
   }
@@ -289,6 +291,9 @@ export interface PageState {
   publishedBy: string | null
   published: PageDoc | null
   check: { rev: number; blocking: number; warnings: number; at: string; by: string | null; fresh: boolean } | null
+  /** The other half of a template pairing, as visitors see it: the template's design for a page built on one, or the
+   * sample page's own content for a template. The editor shows the edited document over it. */
+  companion: PageDoc | null
   /** Edits in the stored draft that the current rules no longer allow (dropped) or that need fixing before saving. */
   draftNotes: { removed: string[]; problems: string[] }
 }
@@ -335,6 +340,7 @@ export async function pageState(info: DocInfo): Promise<PageState> {
     published: row?.published ? conformed(row.published, info.rules).doc : null,
     check: check ? { rev: check.rev, blocking: check.blocking, warnings: check.warnings, at: check.checked_at, by: check.by, fresh: check.fresh } : null,
     draftNotes: { removed: draft.removed, problems: draft.problems },
+    companion: info.template ? await publishedDoc(`template:${info.template}`) : info.kind === "template" && info.path ? await publishedDoc(pageKey(info.path)) : null,
   }
 }
 
@@ -419,6 +425,7 @@ export async function publish(staff: Staff, info: DocInfo, expectedRev: number) 
   ])
   await query(`insert into ve_versions (path, kind, doc, rev, created_by) values ($1, 'published', $2::jsonb, $3, $4)`, [info.key, JSON.stringify(doc), state.rev, staff.id])
   await store.put(info.key, JSON.stringify({ doc, rev: state.rev, at: new Date().toISOString() }))
+  if (info.kind === "post") await writePostIndex()
   return pageState(info)
 }
 
@@ -432,7 +439,47 @@ export async function unpublish(staff: Staff, info: DocInfo) {
     [info.key, staff.id],
   )
   await store.delete(info.key)
+  if (info.kind === "post") await writePostIndex()
   return pageState(info)
+}
+
+/* ---------- posts ---------- */
+
+/** Where this site's blog posts live ("/blog" or "/blogs"). */
+export const POSTS: string = (SITE_RULES as { postPrefix?: string }).postPrefix ?? "/blog"
+
+export interface PostSummary {
+  slug: string
+  title: string
+  summary: string
+  category: string
+  date: string
+  image: { src: string; alt: string } | null
+}
+
+const POST_INDEX = "index:posts"
+
+/**
+ * The published posts made or edited in the editor, as one small KV entry the blog list reads (one read per visit).
+ * Rewritten whenever a post is published or unpublished.
+ */
+async function writePostIndex() {
+  const rows = await query<{ path: string; published: PageDoc }>(`select path, published from ve_pages where kind = 'post' and published is not null and deleted_at is null`)
+  const posts: PostSummary[] = rows.map((row) => {
+    const post = postFromDoc(conformDoc(row.published, SITE_RULES.site, POST_RULES).doc)
+    return { slug: row.path.slice(`page:${POSTS}/`.length), title: post.title, summary: post.summary, category: post.category, date: post.date, image: post.image }
+  })
+  posts.sort((a, b) => b.date.localeCompare(a.date))
+  await publishedStore().put(POST_INDEX, JSON.stringify(posts))
+}
+
+/** Published editor posts for the blog list (newest first). Empty if none, or if the store can't be read. */
+export async function publishedPosts(): Promise<PostSummary[]> {
+  try {
+    return ((await bindings.VE_PUBLISHED?.get(POST_INDEX, "json")) as PostSummary[] | null) ?? []
+  } catch {
+    return []
+  }
 }
 
 export async function versions(info: DocInfo) {
@@ -454,20 +501,28 @@ export async function restore(staff: Staff, info: DocInfo, versionId: string, ex
 
 /* ---------- pages built from the section library, and blog posts ---------- */
 
-export async function createDoc(staff: Staff, kind: "composed" | "post", title: unknown, slug: unknown, sections: SectionRef[] = []) {
-  if (typeof title !== "string" || title.trim().length < 3 || title.length > 90) throw new HttpError(400, "Give the page a title of 3 to 90 characters.")
-  if (typeof slug !== "string" || !SLUG.test(slug)) throw new HttpError(400, "The web address can use lowercase letters, numbers and single hyphens, like summer-offer.")
-  const path = kind === "post" ? `/blog/${slug}` : `${SITE_RULES.composedPrefix}/${slug}`
-  if (SITE_RULES.reservedPaths.some((p) => path === p || path.startsWith(`${p}/`)) || SITE_RULES.docs[pageKey(path)]) throw new HttpError(409, "That address is already used by the site.")
+/**
+ * A new page from the section library, or a new blog post. `initial` is a post's first content (an imported article):
+ * it becomes version 1, which the publishing checks treat as that post's original.
+ */
+export async function createDoc(staff: Staff, kind: "composed" | "post", title: unknown, slug: unknown, sections: SectionRef[] = [], initial?: unknown) {
+  const longest = kind === "post" ? 140 : 90
+  if (typeof title !== "string" || title.trim().length < 3 || title.length > longest) throw new HttpError(400, `Give the ${kind === "post" ? "post" : "page"} a title of 3 to ${longest} characters.`)
+  // Posts keep the long addresses existing articles already have (search engines know them).
+  const slugOk = typeof slug === "string" && (kind === "post" ? POST_SLUG.test(slug) && slug.length <= 140 : SLUG.test(slug))
+  if (!slugOk) throw new HttpError(400, "The web address can use lowercase letters, numbers and single hyphens, like summer-offer.")
+  const path = kind === "post" ? `${POSTS}/${slug}` : `${SITE_RULES.composedPrefix}/${slug}`
+  const reserved = kind === "composed" && SITE_RULES.reservedPaths.some((p) => path === p || path.startsWith(`${p}/`))
+  if (reserved || SITE_RULES.docs[pageKey(path)]) throw new HttpError(409, "That address is already used by the site.")
   const key = pageKey(path)
   const [existing] = await query<{ path: string }>(`select path from ve_pages where path = $1`, [key])
   if (existing) throw new HttpError(409, "A page with that address already exists (it may be in the bin).")
-  const doc = validateDoc({ v: 2, elements: {}, sections }, SITE_RULES.site, kind === "composed" ? SITE_RULES.composedRules : SITE_RULES.postRules)
+  const doc = validateDoc(kind === "post" ? (initial ?? { v: 2, elements: {} }) : { v: 2, elements: {}, sections }, SITE_RULES.site, kind === "composed" ? SITE_RULES.composedRules : POST_RULES)
   await query(
     `insert into ve_pages (path, kind, title, draft, draft_rev, draft_updated_at, draft_updated_by, created_by) values ($1, $2, $3, $4::jsonb, 1, now(), $5, $5)`,
     [key, kind, title.trim(), JSON.stringify(doc), staff.id],
   )
-  await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'draft', $2::jsonb, 1, $3, 'Page created')`, [key, JSON.stringify(doc), staff.id])
+  await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'draft', $2::jsonb, 1, $3, $4)`, [key, JSON.stringify(doc), staff.id, initial ? "Imported" : "Page created"])
   return docInfo(key)
 }
 
@@ -497,7 +552,7 @@ async function safeRules(key: string) {
   const fixed = SITE_RULES.docs[key]
   if (fixed) return fixed.rules
   if (key.startsWith(`page:${SITE_RULES.composedPrefix}/`)) return SITE_RULES.composedRules
-  if (key.startsWith("page:/blog/")) return SITE_RULES.postRules
+  if (key.startsWith(`page:${POSTS}/`)) return POST_RULES
   return undefined
 }
 
@@ -517,18 +572,9 @@ export async function docForKey(key: string, searchParams: Params): Promise<{ do
   if (typeof requested === "string" && ["edit", "preview", "base", "check"].includes(requested)) {
     const staff = await staffFromCookies().catch(() => null)
     if (staff) {
-      if (requested === "base") return { doc: null, mode: "base" }
+      if (requested === "base") return { doc: await baseDoc(key), mode: "base" }
       if (requested === "check" && searchParams?.src === "live") return { doc: await publishedDoc(key), mode: "check-live" }
-      if (requested === "check" && searchParams?.src === "base") {
-        // The design before any staff edits. For a coded page that is the page itself; a page built from the library
-        // has no coded version, so its baseline is the same sections with their library defaults (no edits).
-        if (key.startsWith(`page:${SITE_RULES.composedPrefix}/`) || key.startsWith("page:/blog/")) {
-          const [row] = await query<{ draft: PageDoc }>(`select draft from ve_pages where path = $1`, [key])
-          const draft = conformed(row?.draft, (await safeRules(key)) ?? undefined).doc
-          return { doc: { v: 2, elements: {}, sections: draft.sections }, mode: "check-base" }
-        }
-        return { doc: null, mode: "check-base" }
-      }
+      if (requested === "check" && searchParams?.src === "base") return { doc: await baseDoc(key), mode: "check-base" }
       const [row] = await query<{ draft: PageDoc }>(`select draft from ve_pages where path = $1`, [key])
       return { doc: conformed(row?.draft, (await safeRules(key)) ?? undefined).doc, mode: requested === "check" ? "check-draft" : "edit" }
     }
@@ -536,10 +582,39 @@ export async function docForKey(key: string, searchParams: Params): Promise<{ do
   return { doc: await publishedDoc(key), mode: "live" }
 }
 
+/**
+ * The design before any staff edits, which the publishing checks compare a draft with. A coded page: the page itself
+ * (no document). A page built from the library: the same sections with their library defaults. A blog post: its first
+ * version (the imported article, or a new post's starting layout), rendered by the same post design.
+ */
+async function baseDoc(key: string): Promise<PageDoc | null> {
+  if (key.startsWith(`page:${SITE_RULES.composedPrefix}/`)) {
+    const [row] = await query<{ draft: PageDoc }>(`select draft from ve_pages where path = $1`, [key])
+    const draft = conformed(row?.draft, (await safeRules(key)) ?? undefined).doc
+    return { v: 2, elements: {}, sections: draft.sections }
+  }
+  if (key.startsWith(`page:${POSTS}/`)) {
+    const [first] = await query<{ doc: PageDoc }>(`select doc from ve_versions where path = $1 and doc is not null order by id asc limit 1`, [key])
+    return first ? conformed(first.doc, POST_RULES).doc : emptyDoc()
+  }
+  return null
+}
+
 /** Shorthand for coded pages: the document for a visitor path. */
 export const docForPage = async (path: string, searchParams: Params) => {
   const { doc, mode } = await docForKey(pageKey(path), searchParams)
   return { doc, editing: mode !== "live", mode }
+}
+
+/** Only the search and sharing fields staff set, to lay over a coded page's own metadata. */
+export function seoOverrides(doc: PageDoc | null) {
+  const seo = doc?.seo
+  return {
+    ...(seo?.title ? { title: seo.title } : {}),
+    ...(seo?.description ? { description: seo.description } : {}),
+    ...(seo?.image ? { openGraph: { images: [seo.image] } } : {}),
+    ...(seo?.noindex ? { robots: { index: false, follow: false } } : {}),
+  }
 }
 
 /** Page title and description from the published (or, for staff previews, draft) SEO fields. */
