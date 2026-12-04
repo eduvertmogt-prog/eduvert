@@ -105,3 +105,15 @@ describe("visitor page cache: what may be served from cache", async () => {
     assert.equal(pageCacheKey(req("https://site.example/about", { "x-vinext-rsc-render-mode": "x" })), null)
   })
 })
+
+describe("visitor page cache: never keeps a page rendered while KV is catching up", async () => {
+  const { versionSettled, SETTLE_MS } = await import("../page-cache.ts")
+  test("within the settling time after a publish, pages are not stored", () => {
+    const publishedAt = 1_765_000_000_000
+    assert.equal(versionSettled(String(publishedAt), publishedAt + 10_000), false)
+    assert.equal(versionSettled(String(publishedAt), publishedAt + SETTLE_MS + 1), true)
+  })
+  test("a site that never published anything caches straight away", () => {
+    assert.equal(versionSettled("0", Date.now()), true)
+  })
+})
