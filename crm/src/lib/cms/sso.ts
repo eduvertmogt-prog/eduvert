@@ -10,6 +10,9 @@ import { query } from "@/lib/db/client";
  * 3. The website's server exchanges the code with the CRM directly (/api/cms/exchange) using its own secret, and gets the
  *    member's id, email and name. What they may do in the editor is decided by the website (its own CMS permissions).
  *
+ * 4. While an editor session lasts, the website re-checks the member at most once a minute (/api/cms/member), so
+ *    deactivating someone in the CRM ends their editor access too.
+ *
  * No cookie is shared between the CRM and the websites, and nothing here changes CRM data or permissions.
  * Websites are configured in CMS_SITES (JSON): {"dm":{"origin":"https://…","secret":"…"},"sa":{…}}.
  */
@@ -65,6 +68,16 @@ export async function consumeCode(code: unknown, site: string): Promise<{ id: st
     [issued.userId],
   );
   return member ?? null;
+}
+
+/**
+ * Whether a member may still use the website editors: the websites ask this about each editor who signed in through
+ * the CRM, at most once a minute, so deactivating someone here ends their editor access without a second step.
+ */
+export async function memberActive(memberId: unknown): Promise<boolean> {
+  if (typeof memberId !== "string" || !/^[0-9a-f-]{36}$/i.test(memberId)) return false;
+  const [row] = await query<{ active: boolean }>(`select p.is_active as active from profiles p where p.id = $1::uuid`, [memberId]);
+  return row?.active === true;
 }
 
 /** Compares two secrets in constant time. */
