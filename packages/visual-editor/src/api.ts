@@ -30,6 +30,7 @@ import {
   versions,
 } from "./server"
 import type { SectionRef } from "./schema"
+import { localSignInAllowed } from "./sso"
 
 /**
  * The editor's HTTP API. Shared by both sites; each site's app/edit/api/<name>/route.ts re-exports one of these.
@@ -57,6 +58,7 @@ export const sessionRoute = {
   /** Local password sign-in (production uses the CRM; see sso.ts). */
   POST: wrap(async (request) => {
     assertSameOrigin(request)
+    if (!localSignInAllowed()) throw new HttpError(403, "Password sign-in is switched off on this website. Use \"Sign in with your CRM account\".")
     const body = await bodyOf(request)
     if (typeof body.email !== "string" || typeof body.password !== "string" || !body.email || !body.password) throw new HttpError(400, "Enter your email and password.")
     const result = await signIn(body.email, body.password)

@@ -30,6 +30,7 @@ import { MediaLibrary } from "./media-library"
 import { PagePicker, type PickerDoc } from "./page-picker"
 import { ORIGINAL_NAME, unpublishConsequence, visitorSentence, when } from "./status"
 import { unfinishedContent, type Unfinished } from "../unfinished"
+import { ssoErrorMessage } from "../sso-messages"
 import "./editor.css"
 
 /* ---------- shapes from the API ---------- */
@@ -51,6 +52,7 @@ interface PageState {
   template?: string
   /** For a template: the pages built on it. */
   usedBy?: string[]
+  sitewide?: boolean
   draft: PageDoc
   rev: number
   draftUpdatedAt: string | null
@@ -119,11 +121,11 @@ function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   // undefined until the sign-in options are known, so the local form doesn't open and then snap shut.
-  const [crm, setCrm] = useState<{ enabled: boolean; label: string } | null | undefined>(undefined)
+  const [crm, setCrm] = useState<{ enabled: boolean; label: string; local?: boolean } | null | undefined>(undefined)
   useEffect(() => {
-    api<{ enabled: boolean; label: string }>("/edit/api/sso").then(setCrm, () => setCrm(null))
+    api<{ enabled: boolean; label: string; local?: boolean }>("/edit/api/sso").then(setCrm, () => setCrm(null))
     const params = new URLSearchParams(window.location.search)
-    if (params.get("sso_error")) setError(params.get("sso_error")!)
+    if (params.get("sso_error")) setError(ssoErrorMessage(params.get("sso_error")))
   }, [])
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -158,7 +160,8 @@ function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
           </p>
         ) : null}
         {crm === undefined ? <p className="vex-muted">Loading sign-in options…</p> : null}
-        {crm === undefined ? null : (
+        {/* Password sign-in only where the website allows it (off whenever the CRM sign-in is set up, unless switched on). */}
+        {crm === undefined || (crm && crm.local === false) ? null : (
         <details className="vex-local" open={!crm?.enabled}>
           <summary>{crm?.enabled ? "Other sign-in (local test accounts)" : "Sign in"}</summary>
           <form onSubmit={submit}>

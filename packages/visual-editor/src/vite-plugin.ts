@@ -31,6 +31,11 @@ export interface VeAutoOptions {
   root: string
   /** Which files to prepare (paths relative to root). */
   include: (file: string) => boolean
+  /**
+   * Files that render on every page (header, footer): their elements read the site-wide document instead of the
+   * page's, so they are edited once for the whole site.
+   */
+  shared?: (file: string) => boolean
   /** Absolute paths of the two runtime modules. */
   runtimeServer: string
   runtimeClient: string
@@ -64,7 +69,7 @@ export function veAutoPlugin(options: VeAutoOptions): Plugin {
       if (!file.endsWith(".tsx")) return null
       const rel = relative(options.root, file)
       if (rel.startsWith("..") || !options.include(rel)) return null
-      const out = annotate(code, rel, await loadParser())
+      const out = annotate(code, rel, await loadParser(), options.shared?.(rel) ?? false)
       return out ? { code: out, map: null } : null
     },
   }
@@ -92,7 +97,7 @@ function containsJsx(node: Node): boolean {
 }
 
 /** Returns the transformed source, or null when nothing in the file needs preparing. Exported for tests. */
-export function annotate(code: string, rel: string, parse: ParseAst): string | null {
+export function annotate(code: string, rel: string, parse: ParseAst, shared = false): string | null {
   let program: Node
   try {
     program = parse(code, { lang: "tsx" })
@@ -222,7 +227,9 @@ export function annotate(code: string, rel: string, parse: ParseAst): string | n
   for (const e of edits) out = out.slice(0, e.at) + e.text + out.slice(e.end ?? e.at)
   if (used) {
     const directive = /^\s*(["'])use client\1;?[ \t]*\n?/.exec(out)
-    const importLine = `import { __veA, __veT, __veSrc, __veAlt, __veSet } from "virtual:ve-runtime";\n`
+    const importLine = shared
+      ? `import { __veSA as __veA, __veST as __veT, __veSSrc as __veSrc, __veSAlt as __veAlt, __veSSet as __veSet } from "virtual:ve-runtime";\n`
+      : `import { __veA, __veT, __veSrc, __veAlt, __veSet } from "virtual:ve-runtime";\n`
     out = directive ? out.slice(0, directive[0].length) + importLine + out.slice(directive[0].length) : importLine + out
   }
   return out

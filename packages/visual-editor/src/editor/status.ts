@@ -30,6 +30,8 @@ export interface VisitorFacts {
   publishedAt: string | null
   publishedBy: string | null
   usedBy?: string[]
+  /** The header and footer document: every page shows it. */
+  sitewide?: boolean
 }
 
 /**
@@ -39,6 +41,9 @@ export interface VisitorFacts {
  */
 export function visitorSentence(state: VisitorFacts): string {
   const shows = state.visitor.shows
+  if (state.kind === "template" && state.sitewide) {
+    return shows === "published" ? `Every page shows the header and footer published ${when(state.publishedAt)}${state.publishedBy ? ` by ${state.publishedBy}` : ""}.` : "Every page shows the coded header and footer. Nothing from the editor is live."
+  }
   if (state.kind === "template") {
     const pages = `${state.usedBy?.length ?? 0} page${state.usedBy?.length === 1 ? "" : "s"} that use it`
     return shows === "published" ? `The ${pages} show the design published ${when(state.publishedAt)}${state.publishedBy ? ` by ${state.publishedBy}` : ""}.` : `The ${pages} show the coded design. Nothing from the editor is live.`
@@ -53,6 +58,7 @@ export function visitorSentence(state: VisitorFacts): string {
 
 /** What unpublishing will do for visitors, for the confirmation. */
 export function unpublishConsequence(state: VisitorFacts): string {
+  if (state.kind === "template" && state.sitewide) return "Every page goes back to the coded header and footer."
   if (state.kind === "template") return `All ${state.usedBy?.length ?? 0} pages that use this design go back to the coded design.`
   if (state.original === "article") return `Visitors will see the original article from the site's code again at ${state.path}.`
   if (state.original === "page") return `Visitors will see the original coded page again at ${state.path}.`

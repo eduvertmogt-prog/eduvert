@@ -157,6 +157,11 @@ export interface SiteRules {
   fonts: Record<string, string>
   /** Section types and their own element and list rules (ids inside a section are relative: "title", "faqs"). */
   sectionTypes?: Record<string, { label?: string; lists?: Record<string, ListRule>; elements?: DocRules["elements"]; copy?: SectionCopy }>
+  /**
+   * Locks for the parts every page shares (header, footer): they belong to the site-wide document, so every other
+   * document gets these rules. The site-wide document's own rules override them with the same patterns.
+   */
+  sharedLocks?: DocRules["elements"]
 }
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,120}$/
@@ -287,7 +292,7 @@ export function ruleFor<T>(rules: Record<string, T> | undefined, id: string): T 
  * the section id, so "faqs" in section s3 becomes "s3.faqs").
  */
 export function effectiveRules(doc: { sections?: SectionRef[] } | null | undefined, rules: DocRules | undefined, site: SiteRules): DocRules {
-  const out: DocRules = { elements: { ...(rules?.elements ?? {}) }, lists: { ...(rules?.lists ?? {}) }, sections: rules?.sections }
+  const out: DocRules = { elements: { ...(site.sharedLocks ?? {}), ...(rules?.elements ?? {}) }, lists: { ...(rules?.lists ?? {}) }, sections: rules?.sections }
   for (const section of doc?.sections ?? []) {
     const type = site.sectionTypes?.[section.type]
     for (const [id, rule] of Object.entries(type?.elements ?? {})) out.elements![`${section.id}.${id}`] = rule
@@ -494,7 +499,7 @@ export const upgradeDoc = (doc: PageDoc | { v: 1; elements: PageDoc["elements"] 
 export function conformDoc(input: unknown, site: SiteRules, docRules?: DocRules): { doc: PageDoc; removed: string[]; problems: string[] } {
   // Safety only (values, ids, sizes), none of the page's own limits: every list and library section is accepted here.
   const types = Object.keys(site.sectionTypes ?? {})
-  const permissiveSite: SiteRules = { ...site, sectionTypes: Object.fromEntries(types.map((type) => [type, {}])) }
+  const permissiveSite: SiteRules = { ...site, sectionTypes: Object.fromEntries(types.map((type) => [type, {}])), sharedLocks: undefined }
   // The size cap here is generous on purpose: the page's own text limits are checked in the second pass, and a text
   // that has outgrown them must not make the whole document unreadable (visitors would lose the published page).
   const safe = validateDoc(input, permissiveSite, { elements: { "*": { text: { max: 20000 } } }, lists: { "*": { min: 0, max: 500 } }, sections: docRules?.sections ? { allowed: types, max: 500 } : undefined })

@@ -31,7 +31,7 @@ const SETTLE_CSS =
  * The page's edit styles: published for visitors, the draft for signed-in staff in edit/preview/check modes.
  * In edit modes the style element is always present so the editor can replace its contents live.
  */
-export function VeStyles({ doc, editing = false, mode }: { doc: PageDoc | null; editing?: boolean; mode?: RenderMode }) {
+export function VeStyles({ doc, editing = false, mode, id = "ve-styles" }: { doc: PageDoc | null; editing?: boolean; mode?: RenderMode; id?: string }) {
   const css = buildCss(doc, CSS_RULES)
   const checking = mode === "check-draft" || mode === "check-live" || mode === "check-base"
   return (
@@ -39,7 +39,7 @@ export function VeStyles({ doc, editing = false, mode }: { doc: PageDoc | null; 
       {checking ? <script dangerouslySetInnerHTML={{ __html: SETTLE_SCRIPT }} /> : null}
       {checking ? <style data-ve-settle="" dangerouslySetInnerHTML={{ __html: SETTLE_CSS }} /> : null}
       {/* Safe to inline: every value in `css` comes from validated, allow-listed document fields. */}
-      {css || editing ? <style id="ve-styles" data-ve-editing={editing ? "true" : undefined} dangerouslySetInnerHTML={{ __html: css }} /> : null}
+      {css || editing ? <style id={id} data-ve-editing={editing ? "true" : undefined} dangerouslySetInnerHTML={{ __html: css }} /> : null}
     </>
   )
 }

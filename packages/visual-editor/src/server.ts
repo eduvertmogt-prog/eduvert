@@ -18,7 +18,9 @@ import { unfinishedContent, type Unfinished } from "./unfinished"
  *   version, publish checks, page records, uploaded-file records. Only staff actions touch it.
  * - Workers KV (`VE_PUBLISHED`): the published copy of each document. A visitor's page view reads only this.
  *   Publishing writes it; unpublishing deletes it.
- * - R2 (`VE_MEDIA`): uploaded images, served from /media/… with long cache headers.
+ * - Uploaded images, served from /media/… with long cache headers: R2 (`VE_MEDIA`) when the account has it, otherwise
+ *   a Workers KV namespace (`VE_MEDIA_KV`; free plan: 1 GB, 1,000 writes a day, 25 MB per value) so no paid service
+ *   or card on file is needed.
  *
  * Access: drafts, previews, checks and every editor action need a signed-in staff session (an HttpOnly cookie with
  * a random token; only its SHA-256 is stored). Permissions are checked here, on the server, for every action.
@@ -27,6 +29,11 @@ import { unfinishedContent, type Unfinished } from "./unfinished"
 interface KV {
   get(key: string, type: "json"): Promise<unknown>
   put(key: string, value: string): Promise<void>
+  delete(key: string): Promise<void>
+}
+interface MediaKV {
+  getWithMetadata(key: string, type: "stream"): Promise<{ value: ReadableStream | null; metadata: { type?: string } | null }>
+  put(key: string, value: ArrayBuffer, options: { metadata: { type: string } }): Promise<void>
   delete(key: string): Promise<void>
 }
 interface R2Object {
@@ -40,7 +47,33 @@ interface R2 {
   put(key: string, value: ArrayBuffer, options: { httpMetadata: { contentType: string } }): Promise<unknown>
   delete(key: string): Promise<void>
 }
-const bindings = env as unknown as { VE_PUBLISHED?: KV; VE_MEDIA?: R2 }
+const bindings = env as unknown as { VE_PUBLISHED?: KV; VE_MEDIA?: R2; VE_MEDIA_KV?: MediaKV }
+
+/** Image storage: R2 if bound, else KV (see the note at the top). */
+const mediaStore = {
+  configured: () => Boolean(bindings.VE_MEDIA || bindings.VE_MEDIA_KV),
+  async put(key: string, bytes: ArrayBuffer, type: string) {
+    if (bindings.VE_MEDIA) await bindings.VE_MEDIA.put(key, bytes, { httpMetadata: { contentType: type } })
+    else if (bindings.VE_MEDIA_KV) await bindings.VE_MEDIA_KV.put(`media:${key}`, bytes, { metadata: { type } })
+    else throw new HttpError(503, "Image storage is not configured.")
+  },
+  async get(key: string): Promise<{ body: ReadableStream; type?: string; etag?: string } | null> {
+    if (bindings.VE_MEDIA) {
+      const object = await bindings.VE_MEDIA.get(key)
+      return object ? { body: object.body, type: object.httpMetadata?.contentType, etag: object.httpEtag } : null
+    }
+    if (bindings.VE_MEDIA_KV) {
+      const { value, metadata } = await bindings.VE_MEDIA_KV.getWithMetadata(`media:${key}`, "stream")
+      // Keys are random and never reused, so the key itself is a stable validator.
+      return value ? { body: value, type: metadata?.type, etag: `"${key.replace(/[^a-z0-9]/g, "")}"` } : null
+    }
+    return null
+  },
+  async delete(key: string) {
+    if (bindings.VE_MEDIA) await bindings.VE_MEDIA.delete(key)
+    else await bindings.VE_MEDIA_KV?.delete(`media:${key}`)
+  },
+}
 
 /* ---------- staff, roles, permissions ---------- */
 
@@ -101,6 +134,8 @@ const unb64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(te
 export const sha256 = async (text: string) => b64(await crypto.subtle.digest("SHA-256", encoder.encode(text)))
 
 const PBKDF2_ITERATIONS = 100_000
+/** A hash nobody's password matches, checked when there is no account, so every refusal costs the same. */
+const DUMMY_HASH = `pbkdf2-sha256$${PBKDF2_ITERATIONS}$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`
 
 async function pbkdf2(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number) {
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"])
@@ -139,21 +174,17 @@ export async function createSession(staffId: string, via: Staff["via"]) {
  * disabled account.
  */
 export async function signIn(email: string, password: string): Promise<{ token: string; staff: Staff } | null> {
-  const [row] = await query<StaffRow & { password_hash: string | null; active: boolean; locked: boolean }>(
-    `select id::text, email, name, role, crm_user_id, password_hash, active, coalesce(locked_until > now(), false) as locked
-       from ve_staff where lower(email) = lower($1)`,
+  // The attempt is counted before the password is checked, in one statement, so parallel guesses can't all slip in
+  // before the lock: the fifth attempt in a row locks the account for 15 minutes; a correct password resets it.
+  const [row] = await query<StaffRow & { password_hash: string | null }>(
+    `update ve_staff set failed_count = failed_count + 1,
+            locked_until = case when failed_count + 1 >= 5 then now() + interval '15 minutes' else locked_until end
+      where lower(email) = lower($1) and active and coalesce(locked_until <= now(), true)
+      returning id::text, email, name, role, crm_user_id, password_hash`,
     [email.trim()],
   )
-  if (!row || !row.active || row.locked) return null
-  if (!(await passwordMatches(password, row.password_hash))) {
-    await query(
-      `update ve_staff set failed_count = failed_count + 1,
-              locked_until = case when failed_count + 1 >= 5 then now() + interval '15 minutes' else locked_until end
-        where id = $1`,
-      [row.id],
-    )
-    return null
-  }
+  // Unknown, disabled and locked accounts take as long as a wrong password, so the timing doesn't reveal which exist.
+  if (!(await passwordMatches(password, row?.password_hash ?? DUMMY_HASH)) || !row) return null
   await query(`update ve_staff set failed_count = 0, locked_until = null where id = $1`, [row.id])
   return { token: await createSession(row.id, "password"), staff: toStaff(row, "password") }
 }
@@ -238,6 +269,8 @@ export interface DocInfo {
   template?: string
   /** Pages that share this template (template documents). */
   usedBy?: string[]
+  /** The site-wide document (header and footer): every page shows it. */
+  sitewide?: boolean
   rules: DocRules | undefined
   original: Original
 }
@@ -308,6 +341,7 @@ export interface PageState {
   path: string | null
   template?: string
   usedBy?: string[]
+  sitewide?: boolean
   draft: PageDoc
   rev: number
   draftUpdatedAt: string | null
@@ -356,8 +390,8 @@ export async function pageState(info: DocInfo): Promise<PageState> {
   const [check] = await query<{ rev: number; blocking: number; warnings: number; checked_at: string; by: string | null; fresh: boolean }>(
     `select c.rev, c.blocking, c.warnings, c.checked_at, s.name as by,
             (c.checked_at > now() - make_interval(mins => $3) and c.checker_version = $4) as fresh
-       from ve_checks c left join ve_staff s on s.id = c.checked_by
-      where c.doc_key = $1 and c.rev = $2 order by c.id desc limit 1`,
+       from ve_checks c join ve_staff s on s.id = c.checked_by
+      where c.doc_key = $1 and c.rev = $2 and s.role in ('publisher', 'admin') order by c.id desc limit 1`,
     [info.key, rev, CHECK_VALID_MINUTES, CHECKER_VERSION],
   )
   return {
@@ -367,6 +401,7 @@ export async function pageState(info: DocInfo): Promise<PageState> {
     path: info.path,
     template: info.template,
     usedBy: info.usedBy,
+    sitewide: info.sitewide,
     draft: draft.doc,
     rev,
     draftUpdatedAt: row?.draft_updated_at ?? null,
@@ -482,11 +517,12 @@ export async function publish(staff: Staff, info: DocInfo, expectedRev: number, 
   const confirmed = state.unfinished.filter((u) => u.level === "starter")
   const note = confirmed.length ? `Kept starting wording on purpose: ${confirmed.map((u) => `${u.where} “${u.text}”`).join("; ")}`.slice(0, 1000) : null
   const doc = validateDoc(state.draft, SITE_RULES.site, info.rules)
-  await query(`update ve_pages set published = $2::jsonb, published_rev = draft_rev, published_at = now(), published_by = $3 where path = $1`, [
-    info.key,
-    JSON.stringify(doc),
-    staff.id,
-  ])
+  // Only the revision that was checked: if someone saved a newer draft meanwhile, nothing is published.
+  const marked = await query<{ path: string }>(
+    `update ve_pages set published = $2::jsonb, published_rev = $4, published_at = now(), published_by = $3 where path = $1 and draft_rev = $4 returning path`,
+    [info.key, JSON.stringify(doc), staff.id, state.rev],
+  )
+  if (!marked.length) throw conflict(await pageState(info))
   await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'published', $2::jsonb, $3, $4, $5)`, [info.key, JSON.stringify(doc), state.rev, staff.id, note])
   await store.put(info.key, JSON.stringify({ doc, rev: state.rev, at: new Date().toISOString() }))
   if (info.kind === "post") await writePostIndex()
@@ -499,13 +535,14 @@ export async function publish(staff: Staff, info: DocInfo, expectedRev: number, 
  */
 export async function unpublish(staff: Staff, info: DocInfo) {
   const store = publishedStore()
+  // The live copy goes first: if that fails, the records still say "published" and staff can try again.
+  await store.delete(info.key)
   await query(`update ve_pages set published = null, published_rev = null, published_at = null, published_by = null where path = $1`, [info.key])
   await query(
     `insert into ve_versions (path, kind, doc, rev, created_by) select $1, 'unpublished', null, coalesce((select draft_rev from ve_pages where path = $1), 0), $2
       where exists (select 1 from ve_pages where path = $1)`,
     [info.key, staff.id],
   )
-  await store.delete(info.key)
   if (info.kind === "post") await writePostIndex()
   return pageState(info)
 }
@@ -599,7 +636,7 @@ export async function createDoc(staff: Staff, kind: "composed" | "post", title: 
 export async function deleteDoc(staff: Staff, info: DocInfo) {
   if (info.kind !== "composed" && info.kind !== "post") throw new HttpError(400, "Only pages and posts made in the editor can be deleted.")
   const state = await pageState(info)
-  if (state.publishedRev !== null) throw new HttpError(409, "Unpublish this page before deleting it.")
+  if (state.publishedRev !== null || (await liveCopyExists(info.key))) throw new HttpError(409, "Unpublish this page before deleting it.")
   await query(`update ve_pages set deleted_at = now(), draft_updated_by = $2 where path = $1`, [info.key, staff.id])
 }
 
@@ -707,9 +744,9 @@ const IMAGE_TYPES: Record<string, { ext: string; magic: (b: Uint8Array) => boole
 }
 export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
-/** Stores an image in R2. SVG is not accepted (it can carry scripts). */
+/** Stores an image (R2 or KV). SVG is not accepted (it can carry scripts). */
 export async function storeImage(staff: Staff, file: File, alt = "", size?: { width?: number; height?: number }) {
-  if (!bindings.VE_MEDIA) throw new HttpError(503, "Image storage is not configured.")
+  if (!mediaStore.configured()) throw new HttpError(503, "Image storage is not configured.")
   const type = IMAGE_TYPES[file.type]
   if (!type) throw new HttpError(415, "Upload a JPEG, PNG, WebP or GIF image.")
   if (file.size > MAX_UPLOAD_BYTES) throw new HttpError(413, "Images must be 5 MB or smaller.")
@@ -717,7 +754,7 @@ export async function storeImage(staff: Staff, file: File, alt = "", size?: { wi
   if (!type.magic(new Uint8Array(bytes.slice(0, 16)))) throw new HttpError(415, "That file is not the image type it claims to be.")
   const stem = file.name.toLowerCase().replace(/\.[a-z0-9]+$/, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "image"
   const key = `${SITE.key}/${new Date().toISOString().slice(0, 7)}/${b64(crypto.getRandomValues(new Uint8Array(6))).toLowerCase().replace(/[^a-z0-9]/g, "x")}-${stem}.${type.ext}`
-  await bindings.VE_MEDIA.put(key, bytes, { httpMetadata: { contentType: file.type } })
+  await mediaStore.put(key, bytes, file.type)
   await query(`insert into ve_media (key, filename, content_type, bytes, uploaded_by, alt, width, height) values ($1, $2, $3, $4, $5, $6, $7, $8)`, [
     key,
     file.name.slice(0, 200),
@@ -737,12 +774,18 @@ export async function listMedia() {
     `select m.key, m.filename, m.bytes, coalesce(m.alt, '') as alt, m.width, m.height, m.created_at, s.name as by
        from ve_media m left join ve_staff s on s.id = m.uploaded_by where m.deleted_at is null order by m.created_at desc limit 500`,
   )
-  const docs = await query<{ path: string; title: string | null; draft: unknown; published: unknown }>(`select path, title, draft, published from ve_pages where deleted_at is null`)
+  const docs = await usageTexts()
   return media.map((m) => {
     const src = `/media/${m.key}`
-    const usedIn = docs.filter((d) => JSON.stringify(d.draft).includes(src) || JSON.stringify(d.published ?? null).includes(src)).map((d) => ({ key: d.path, title: d.title ?? d.path }))
+    const usedIn = docs.filter((d) => d.text.includes(src)).map((d) => ({ key: d.path, title: d.title ?? d.path }))
     return { ...m, src, usedIn }
   })
+}
+
+/** Each page's draft and live copy as one string (built once, not once per image). */
+async function usageTexts() {
+  const docs = await query<{ path: string; title: string | null; draft: unknown; published: unknown }>(`select path, title, draft, published from ve_pages where deleted_at is null`)
+  return docs.map((d) => ({ path: d.path, title: d.title, text: JSON.stringify(d.draft) + JSON.stringify(d.published ?? null) }))
 }
 
 export async function updateMediaAlt(key: unknown, alt: unknown) {
@@ -753,22 +796,27 @@ export async function updateMediaAlt(key: unknown, alt: unknown) {
 /** Delete an image only when no draft or live page uses it. */
 export async function deleteMedia(key: unknown) {
   if (typeof key !== "string") throw new HttpError(400, "Choose an image.")
-  const item = (await listMedia()).find((m) => m.key === key)
+  const [item] = await query<{ key: string }>(`select key from ve_media where key = $1 and deleted_at is null`, [key])
   if (!item) throw new HttpError(404, "That image doesn't exist.")
-  if (item.usedIn.length) throw new HttpError(409, `This image is used on ${item.usedIn.map((u) => u.title).join(", ")}. Replace it there first.`)
-  await bindings.VE_MEDIA?.delete(key)
+  const src = `/media/${key}`
+  const usedIn = (await usageTexts()).filter((d) => d.text.includes(src))
+  if (usedIn.length) throw new HttpError(409, `This image is used on ${usedIn.map((u) => u.title ?? u.path).join(", ")}. Replace it there first.`)
+  // Saved versions can be restored, so an image an older version uses stays too.
+  const [inHistory] = await query<{ path: string }>(`select path from ve_versions where doc::text like '%' || $1 || '%' limit 1`, [src])
+  if (inHistory) throw new HttpError(409, `An earlier saved version of ${inHistory.path.replace(/^page:/, "")} uses this image, and could be restored. It can't be deleted.`)
+  await mediaStore.delete(key)
   await query(`update ve_media set deleted_at = now() where key = $1`, [key])
 }
 
 export async function mediaResponse(key: string) {
   if (!/^[a-z0-9][a-z0-9/._-]{0,160}$/.test(key) || key.includes("..")) return new Response("Not found", { status: 404 })
-  const object = await bindings.VE_MEDIA?.get(key)
+  const object = await mediaStore.get(key)
   if (!object) return new Response("Not found", { status: 404 })
   return new Response(object.body, {
     headers: {
-      "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
+      "content-type": object.type && IMAGE_TYPES[object.type] ? object.type : "application/octet-stream",
       "cache-control": "public, max-age=31536000, immutable",
-      etag: object.httpEtag,
+      ...(object.etag ? { etag: object.etag } : {}),
       "x-content-type-options": "nosniff",
     },
   })
