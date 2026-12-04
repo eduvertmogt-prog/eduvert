@@ -3,10 +3,11 @@
 import type { ReactNode } from "react"
 import type { Device, LookStyle, PageDoc } from "../schema"
 import { parseColor } from "../color"
-import { POST_BLOCK_LABEL } from "../post"
+import { POST_BLOCK_LABEL, TEXT_BLOCKS, type PostBlockKind } from "../post"
 import { SITE } from "../../site"
 import type { ElementFacts } from "./canvas"
 import { geoOf, lookValue, resetElement, setContent, setGeo, setLook } from "./doc-ops"
+import { PostTextEditor } from "./post-text"
 
 export type ElementInfo = ElementFacts
 
@@ -15,6 +16,8 @@ export interface ListActions {
   remove(): void
   add(variant?: string): void
   duplicate(): void
+  /** Blog post blocks: turn this block into another kind (paragraph, heading, list…), keeping its words. */
+  retype?(variant: PostBlockKind): void
 }
 
 interface Props {
@@ -34,6 +37,8 @@ interface Props {
   itemActions: ListActions | null
   /** Add an item, when the element is the container of a repeated block. */
   addToList: ((variant?: string) => void) | null
+  /** Changes when staff double-click formatted post text on the page: its formatting controls get the caret. */
+  focusToken: number
 }
 
 const toHex = (css: string) => {
@@ -152,7 +157,7 @@ const LOCK_TEXT: Record<string, string> = {
   all: "This element is locked: it is part of a pinned scroll animation that would break if it changed.",
 }
 
-export function Inspector({ doc, device, view, id, info, change, pickImage, selectParent, startTyping, itemActions, addToList }: Props) {
+export function Inspector({ doc, device, view, id, info, change, pickImage, selectParent, startTyping, itemActions, addToList, focusToken }: Props) {
   const element = doc.elements[id] ?? {}
   const c = info.computed
   const isText = info.textEditable || info.kind === "counter"
@@ -168,6 +173,8 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
   const inheritedHint = (inherited: boolean) => (inherited ? "from desktop" : undefined)
   const currentText = element.text ?? info.text
   const item = info.item
+  const formatted = info.format === "inline" || info.format === "lines" || info.format === "table" ? info.format : null
+  const blockKind = item?.listId === "post.body" && item.variant && (TEXT_BLOCKS as string[]).includes(item.variant) ? (item.variant as PostBlockKind) : null
 
   return (
     <div className="vex-inspector">
@@ -251,26 +258,45 @@ export function Inspector({ doc, device, view, id, info, change, pickImage, sele
         </Section>
       ) : null}
 
-      {info.textEditable ? (
+      {blockKind && itemActions?.retype ? (
+        <Section title="Block type">
+          <select className="vex-select" value={blockKind} aria-label="Block type" onChange={(event) => itemActions.retype!(event.target.value as PostBlockKind)}>
+            {TEXT_BLOCKS.map((kind) => (
+              <option key={kind} value={kind}>
+                {POST_BLOCK_LABEL[kind][0].toUpperCase() + POST_BLOCK_LABEL[kind].slice(1)}
+              </option>
+            ))}
+          </select>
+          <p className="vex-muted">Turning a block into another type keeps its words. Headings keep plain words only (no bold or links).</p>
+        </Section>
+      ) : null}
+
+      {info.textEditable && formatted ? (
+        <Section title="Text">
+          <PostTextEditor
+            key={id}
+            format={formatted}
+            numbered={item?.variant === "numbered"}
+            value={currentText}
+            max={info.max}
+            focusToken={focusToken}
+            onChange={(text) => change(setContent(doc, id, { text }), `Edit ${info.label}`, `${id}:text`)}
+          />
+          {element.text !== undefined ? (
+            <button type="button" className="vex-link" onClick={() => change(setContent(doc, id, { text: null }), `Original text for ${info.label}`)}>
+              Use the original text
+            </button>
+          ) : null}
+        </Section>
+      ) : info.textEditable ? (
         <Section title="Text">
           <textarea
             className="vex-textarea"
             value={currentText}
             maxLength={info.max ?? undefined}
-            rows={info.format === "lines" || info.format === "table" ? 6 : 3}
-            onChange={(event) => {
-              // Lists and tables keep one item or row per line; other text is one line.
-              // Post text keeps line breaks (list items, table rows, or a line break inside a paragraph).
-              const value = info.format && info.format !== "date" ? event.target.value.replace(/[^\S\n]+/g, " ") : event.target.value.replace(/\s+/g, " ")
-              change(setContent(doc, id, { text: value }), `Edit ${info.label}`, `${id}:text`)
-            }}
+            rows={3}
+            onChange={(event) => change(setContent(doc, id, { text: event.target.value.replace(/\s+/g, " ") }), `Edit ${info.label}`, `${id}:text`)}
           />
-          {info.format && info.format !== "date" ? (
-            <p className="vex-muted">
-              {info.format === "lines" ? "One item per line; start a line with “- ” for a sub-point (<br> for a line break inside one). " : info.format === "table" ? "One row per line; separate cells with “ | ”. " : "A new line is a line break. "}
-              **bold**, *italic*, [link words](/address).
-            </p>
-          ) : null}
           <p className={`vex-muted${info.max && currentText.length > info.max * 0.9 ? " warn" : ""}`}>
             {info.max ? `${currentText.length} of ${info.max} characters. ` : ""}
             <button type="button" className="vex-link" onClick={startTyping}>

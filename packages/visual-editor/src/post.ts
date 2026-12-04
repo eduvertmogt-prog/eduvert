@@ -62,8 +62,9 @@ export interface Post {
   blocks: PostBlock[]
 }
 
-const STARTER: Record<PostBlockKind, string> = {
-  paragraph: "Write the paragraph here. Use **bold**, *italic* and [a link](/contact) where they help.",
+/** The words a new block starts with: template text staff replace (publishing is blocked while any is left). */
+export const POST_STARTER: Record<PostBlockKind, string> = {
+  paragraph: "Write the paragraph here.",
   heading: "A section heading",
   subheading: "A smaller heading",
   minorheading: "A minor heading",
@@ -73,6 +74,15 @@ const STARTER: Record<PostBlockKind, string> = {
   table: "Column one | Column two\nA value | Another value",
   image: "",
   spacer: "",
+}
+/** Starter words of earlier versions, still recognised as unfinished in older drafts. */
+export const POST_STARTER_LEGACY = ["Write the paragraph here. Use **bold**, *italic* and [a link](/contact) where they help."]
+
+/** A new post's title, summary and category before staff change them. */
+export const POST_DEFAULTS = {
+  title: "A new post",
+  summary: "One or two sentences that tell readers what this post is about.",
+  category: "Guides",
 }
 
 /** The post a document describes (new posts start with placeholder words that staff replace). */
@@ -86,15 +96,15 @@ export function postFromDoc(doc: PageDoc | null): Post {
     return {
       key: item.key,
       kind,
-      text: text(`post.body.${item.key}.text`, STARTER[kind]),
+      text: text(`post.body.${item.key}.text`, POST_STARTER[kind]),
       ...(kind === "image" ? { image: { src: image?.src ?? "", alt: image?.alt ?? "" } } : {}),
     }
   })
   const cover = el["post.image"]
   return {
-    title: text("post.title", "A new post"),
-    summary: text("post.summary", "One or two sentences that tell readers what this post is about."),
-    category: text("post.category", "Guides"),
+    title: text("post.title", POST_DEFAULTS.title),
+    summary: text("post.summary", POST_DEFAULTS.summary),
+    category: text("post.category", POST_DEFAULTS.category),
     date: text("post.date", new Date().toISOString().slice(0, 10)),
     image: cover?.src ? { src: cover.src, alt: cover.alt ?? "" } : null,
     blocks,
@@ -112,6 +122,16 @@ export function safeHref(href: string): string | null {
   if (/^https?:\/\/[^\s"'<>]+$/i.test(h)) return h
   if (/^mailto:[^\s"'<>]+$/i.test(h)) return h
   return null
+}
+
+/** A link address as staff type it → a safe address ("www.x.com" → "https://www.x.com"), or null. */
+export function linkAddress(input: string): string | null {
+  const v = input.trim()
+  if (!v) return null
+  if (/^www\./i.test(v)) return safeHref(`https://${v}`)
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(v) && !v.startsWith("/")) return safeHref(`https://${v}`)
+  if (/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(v)) return safeHref(`mailto:${v}`)
+  return safeHref(v)
 }
 
 /**
@@ -146,6 +166,41 @@ export function parseInline(source: string): Inline[] {
     last = m.index + m[0].length
   }
   if (last < source.length) out.push({ type: "text", text: source.slice(last) })
+  return out
+}
+
+/**
+ * Inline parts back to post markup (the formatting editor writes this): the exact reverse of parseInline. A run of
+ * bold words and bold links is written once ("**see [the fees](/fees) first**"); a link that is bold on its own is
+ * "[**words**](address)", as imported articles have it. Spaces at the edge of bold or italic words stay outside the
+ * markers, so the markup always reads back the same. `lineBreak`: "\n" in paragraphs, "<br>" in list items and cells.
+ */
+export function partsToMarkup(parts: Inline[], lineBreak = "\n"): string {
+  const wrap = (marker: string, inner: string) => {
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(inner)!
+    return m[2] ? `${m[1]}${marker}${m[2]}${marker}${m[3]}` : inner
+  }
+  const link = (p: Extract<Inline, { type: "link" }>, bold: boolean) => {
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(p.text)!
+    return m[2] ? `${m[1]}[${bold ? `**${m[2]}**` : m[2]}](${p.href})${m[3]}` : p.text
+  }
+  const boldish = (p: Inline | undefined) => p?.type === "strong" || (p?.type === "link" && Boolean(p.strong))
+  let out = ""
+  for (let i = 0; i < parts.length; ) {
+    const p = parts[i]
+    if (p.type === "br") out += lineBreak
+    else if (p.type === "text") out += p.text
+    else if (p.type === "em") out += wrap("*", p.text)
+    else if (p.type === "link" && !p.strong) out += link(p, false)
+    if (!boldish(p)) {
+      i++
+      continue
+    }
+    const run: Inline[] = []
+    while (i < parts.length && boldish(parts[i])) run.push(parts[i++])
+    if (run.length === 1 && run[0].type === "link") out += link(run[0], true)
+    else out += wrap("**", run.map((r) => (r.type === "link" ? link({ ...r, strong: false }, false) : r.text)).join(""))
+  }
   return out
 }
 
@@ -199,6 +254,27 @@ export function headingIds(blocks: PostBlock[]): Map<string, string> {
     ids.set(b.key, id)
   }
   return ids
+}
+
+/** The block kinds that hold words (the ones a block can be turned into). */
+export const TEXT_BLOCKS: PostBlockKind[] = ["paragraph", "heading", "subheading", "minorheading", "list", "numbered", "quote", "table"]
+
+/**
+ * A block's words when staff turn it into another kind: list items become lines of a paragraph and back, table rows
+ * become lines, and headings keep plain words only (a heading has no bold or links).
+ */
+export function convertBlockText(from: PostBlockKind, to: PostBlockKind, text: string): string {
+  const plain = (t: string) => parseInline(t).map((p) => (p.type === "br" ? " " : p.text)).join("")
+  const items =
+    from === "list" || from === "numbered"
+      ? (from === "numbered" ? numberedStart(text).items : lines(text)).map((l) => l.replace(/^-\s+/, "").replace(/<br\s*\/?>/gi, " "))
+      : from === "table"
+        ? tableRows(text).map((row) => row.filter((c) => c.replace(/​/g, "").trim()).join(" – "))
+        : text.split("\n")
+  const kept = items.map((l) => l.trim()).filter(Boolean)
+  if (to === "heading" || to === "subheading" || to === "minorheading") return plain(kept.join(" ")).replace(/\s+/g, " ").trim()
+  if (to === "table") return kept.map((l) => l.replace(/\|/g, "/")).join("\n")
+  return kept.join("\n")
 }
 
 /** A post as a document (used by the importer). */

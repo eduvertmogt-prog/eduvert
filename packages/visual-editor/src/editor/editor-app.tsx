@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { buildCss } from "../css"
 import { mergeDocs } from "../merge"
-import { POST_RULES } from "../post"
+import { convertBlockText, POST_RULES, type PostBlockKind } from "../post"
 import { DocError, emptyDoc, effectiveRules, ruleFor, validateDoc, type Device, type ListItem, type PageDoc } from "../schema"
 import { CSS_RULES, LIBRARY, SITE, SITE_RULES } from "../../site"
 import { Canvas, friendlyLabel, type GeometryChange } from "./canvas"
@@ -22,10 +22,14 @@ import {
   removeSection,
   setContent,
   setGeo,
+  setListOrder,
   setSeo,
 } from "./doc-ops"
 import { Inspector, type ElementInfo, type ListActions } from "./inspector"
 import { MediaLibrary } from "./media-library"
+import { PagePicker, type PickerDoc } from "./page-picker"
+import { ORIGINAL_NAME, unpublishConsequence, visitorSentence, when } from "./status"
+import { unfinishedContent, type Unfinished } from "../unfinished"
 import "./editor.css"
 
 /* ---------- shapes from the API ---------- */
@@ -58,15 +62,14 @@ interface PageState {
   check: { rev: number; blocking: number; warnings: number; at: string; by: string | null; fresh: boolean } | null
   draftNotes?: { removed: string[]; problems: string[] }
   companion?: PageDoc | null
+  /** What the site shows here when nothing is published: its coded page, its coded article, the coded design, or nothing. */
+  original: "page" | "article" | "design" | null
+  /** What visitors get right now (read from the live store visitors are served from). */
+  visitor: { shows: "published" | "original" | "missing"; recordMatches: boolean }
+  /** Template words still in the saved draft. */
+  unfinished: Unfinished[]
 }
-interface DocSummary {
-  key: string
-  kind: PageState["kind"]
-  title: string
-  path: string | null
-  group: string
-  status: "untouched" | "draft" | "live" | "changed"
-}
+type DocSummary = PickerDoc
 interface Version {
   id: string
   kind: string
@@ -87,8 +90,6 @@ interface Original {
 type View = "desktop" | "tablet" | "mobile"
 
 const VIEW_WIDTH: Record<View, number> = { desktop: SITE.checkWidths.desktop, tablet: SITE.checkWidths.tablet, mobile: SITE.checkWidths.mobile }
-const when = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""
 /**
  * Which half of a template pairing each render shows. Editing a page built on a template: the page's draft over the
  * template's live design. Editing a template: the template's draft under the sample page's live content.
@@ -190,13 +191,40 @@ export function EditorApp() {
 
 function stateOf(state: PageState | null, dirty: boolean) {
   if (!state) return { tone: "info", title: "Loading…", detail: "" }
-  const live = state.publishedRev !== null
-  const built = state.kind === "composed" || state.kind === "post"
-  if (dirty) return { tone: "draft", title: "Unsaved changes", detail: live ? "Visitors still see the live version." : built ? "This page is not live." : "Visitors see the original coded page." }
-  if (!live && state.rev === 0) return { tone: "info", title: "Original page", detail: "No edits. Visitors see the coded page." }
-  if (!live) return built ? { tone: "offline", title: "Not published", detail: "Visitors get “page not found”. Review & publish to put it live." } : { tone: "draft", title: "Draft · not published", detail: "Visitors see the original coded page." }
-  if (state.rev !== state.publishedRev) return { tone: "draft", title: "Live · with unpublished changes", detail: `Live version from ${when(state.publishedAt)}. Your saved draft is not live yet.` }
-  return { tone: "live", title: "Live", detail: `Published ${when(state.publishedAt)} by ${state.publishedBy ?? "staff"}. Visitors see this version.` }
+  const shows = state.visitor.shows
+  const sentence = visitorSentence(state)
+  const mismatch = state.visitor.recordMatches ? "" : " (The live store and the page's record disagree. Publish again to put them back in step.)"
+  if (dirty) return { tone: "draft", title: "Unsaved changes", detail: `${sentence} Your changes are not saved yet.${mismatch}` }
+  if (shows === "published") {
+    if (state.rev !== state.publishedRev) return { tone: "draft", title: "Live · newer draft not published", detail: `${sentence} Your saved draft (revision ${state.rev}) is not live yet.${mismatch}` }
+    return { tone: "live", title: "Live", detail: `${sentence}${mismatch}` }
+  }
+  if (shows === "original") {
+    const name = ORIGINAL_NAME[state.original ?? "page"]
+    if (state.rev === 0) return { tone: "info", title: name[0].toUpperCase() + name.slice(1), detail: `No edits yet. ${sentence}${mismatch}` }
+    return { tone: "draft", title: "Draft · not published", detail: `${sentence}${mismatch}` }
+  }
+  return { tone: "offline", title: "Not on the website", detail: `${sentence} Review & publish to put it live.${mismatch}` }
+}
+
+/**
+ * Asks the address itself, as a visitor (no staff cookie), what it shows now, and compares that with what the
+ * editor says. Only pages and posts made or imported in the editor can be told apart this way: a 404 means "page not
+ * found", and a post from the editor carries its own markers that the site's coded article doesn't.
+ */
+async function checkVisitorView(state: PageState): Promise<string> {
+  if (!state.path || (state.kind !== "composed" && state.kind !== "post")) return ""
+  try {
+    const response = await fetch(state.path, { credentials: "omit", cache: "no-store" })
+    const html = response.ok ? await response.text() : ""
+    const seen = response.status === 404 ? "missing" : !response.ok ? null : state.kind === "post" && !html.includes('data-ve="post.title"') ? "original" : "published"
+    if (!seen) return ` (The address answered ${response.status}; check it yourself.)`
+    if (seen === state.visitor.shows) return " Checked at the address just now."
+    const what = { missing: "“page not found”", original: "the original article", published: "the published version" }[seen]
+    return ` Careful: the address still shows ${what}. Live changes can take up to a minute to reach every visitor; check again shortly.`
+  } catch {
+    return ""
+  }
 }
 
 /* ---------- the editor ---------- */
@@ -229,6 +257,8 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const [review, setReview] = useState(false)
   const [picker, setPicker] = useState<null | ((src: string, alt: string) => void)>(null)
   const [newPage, setNewPage] = useState(false)
+  /** Bumped when staff double-click formatted post text on the page: its formatting controls get the caret. */
+  const [focusToken, setFocusToken] = useState(0)
 
   const iframe = useRef<HTMLIFrameElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -424,7 +454,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
         setState(next)
         setDoc(next.draft)
         setSaved(next.draft)
-        if (!opts.quiet) say(`Draft saved at ${when(next.draftUpdatedAt)}. ${next.publishedRev !== null ? "Visitors still see the live version." : "Not published."}`, "ok")
+        if (!opts.quiet) say(`Draft saved at ${when(next.draftUpdatedAt)}. Drafts are never shown to visitors. ${visitorSentence(next)}`, "ok")
         if (opts.reload !== false) reloadFrame()
         void loadDocs()
         return next
@@ -524,6 +554,13 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
         const rule = ruleFor(rulesRef.current.elements, id)?.text
         return rule?.max ?? null
       },
+      onFormattedEdit: (id) => {
+        setSelected(id)
+        describe(id)
+        setPanelOpen(true)
+        setPanel("elements")
+        setFocusToken((t) => t + 1)
+      },
     })
     return () => canvas.current?.detach()
   }, [change, describe])
@@ -616,6 +653,16 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
           const added = addItem(docRef.current, info.item!.listId, currentItems(info.item!.listId), info.item!.key, variant)
           void structural(added.doc, `Added a ${info.item!.itemLabel}`, `item:${info.item!.listId}|${added.key}`)
         },
+        retype: (variant: PostBlockKind) => {
+          const { listId, key } = info.item!
+          const from = (info.item!.variant ?? "paragraph") as PostBlockKind
+          if (from === variant) return
+          const textId = `${listId}.${key}.text`
+          const items = currentItems(listId).map((it) => (it.key === key ? { ...it, variant } : it))
+          const words = docRef.current.elements[textId]?.text ?? info.text
+          const next = setContent(setListOrder(docRef.current, listId, items), textId, { text: convertBlockText(from, variant, words) || null })
+          void structural(next, `Changed block ${info.item!.index + 1} to a ${variant === "numbered" ? "numbered list" : variant === "list" ? "bulleted list" : variant.replace("minorheading", "smallest heading").replace("subheading", "small heading")}`, textId)
+        },
         duplicate: () => {
           const frameDoc = iframe.current?.contentDocument
           const prefix = `${info.item!.listId}.${info.item!.key}.`
@@ -645,13 +692,15 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
 
   const unpublish = async () => {
     if (!state) return
-    const built = state.kind === "composed" || state.kind === "post"
-    if (!window.confirm(built ? "Unpublish? Visitors will get “page not found”. Your draft is kept." : "Unpublish? Visitors will see the original coded page again. Your draft is kept.")) return
+    // Exactly what visitors will get afterwards: the site's own version where it has one, otherwise nothing.
+    const after = unpublishConsequence(state)
+    if (!window.confirm(`Unpublish? ${after} Your draft is kept.`)) return
     setBusy("Unpublishing…")
     try {
       const next = await api<PageState>("/edit/api/unpublish", { method: "POST", body: JSON.stringify({ key: state.key }) })
       setState(next)
-      say(built ? "Unpublished. The address now shows “page not found”." : "Unpublished. Visitors see the original page.", "ok")
+      say(`Unpublished. ${visitorSentence(next)}`, "ok")
+      void checkVisitorView(next).then((checked) => checked && say(`Unpublished. ${visitorSentence(next)}${checked}`, checked.startsWith(" Careful") ? "error" : "ok"))
       void openHistory()
       void loadDocs()
     } catch (e) {
@@ -662,14 +711,21 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   }
 
   const openHistory = async () => {
-    if (!state) return
-    setShowHistory(true)
-    try {
-      setVersions((await api<{ versions: Version[] }>(`/edit/api/versions?key=${encodeURIComponent(state.key)}`)).versions)
-    } catch (e) {
-      say((e as Error).message, "error")
-    }
+    if (state) setShowHistory(true)
   }
+  // The history follows the page that is open, and every save, publish and unpublish of it.
+  const historyKey = state ? `${state.key}|${state.rev}|${state.publishedRev}|${state.publishedAt}` : ""
+  useEffect(() => {
+    if (!showHistory || !historyKey) return
+    let cancelled = false
+    api<{ versions: Version[] }>(`/edit/api/versions?key=${encodeURIComponent(historyKey.split("|")[0])}`).then(
+      (r) => !cancelled && setVersions(r.versions),
+      (e) => !cancelled && say((e as Error).message, "error"),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [showHistory, historyKey])
 
   const restore = async (version: Version, thenReview: boolean) => {
     if (!state) return
@@ -717,6 +773,20 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     }, 500)
   }
 
+  /** Takes staff to an unfinished part of the page from the review or the Page panel. */
+  const locateUnfinished = (u: Unfinished) => {
+    setReview(false)
+    window.setTimeout(() => {
+      if (canvas.current?.element(u.id)) {
+        selectId(u.id)
+        setPanelOpen(true)
+        setPanel("elements")
+      }
+      say(`${u.where}: ${u.message} ${u.fix}`, u.level === "sample" ? "error" : "info")
+    }, 300)
+  }
+  const liveUnfinished = useMemo(() => (state ? unfinishedContent(state.kind, doc, SITE_RULES.site, rules) : []), [state, doc, rules])
+
   const banner = stateOf(state, dirty)
   const orphans = useMemo(() => {
     const present = new Set(nav.map((n) => n.id))
@@ -726,11 +796,6 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     const q = filter.trim().toLowerCase()
     return nav.filter((n) => (q ? n.label.toLowerCase().includes(q) : !n.auto || n.kind === "text" || n.kind === "image")).slice(0, 400)
   }, [nav, filter])
-  const groups = useMemo(() => {
-    const out = new Map<string, DocSummary[]>()
-    for (const d of docs) out.set(d.group, [...(out.get(d.group) ?? []), d])
-    return out
-  }, [docs])
 
   return (
     <div className={`vex-app${panelOpen ? "" : " panel-closed"}`}>
@@ -739,18 +804,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
           <span className="vex-logo" title={SITE.name}>
             {SITE.key.toUpperCase()}
           </span>
-          <select className="vex-select dark" value={docKey ?? ""} onChange={(e) => (!dirty || window.confirm("Leave without saving?")) && setDocKey(e.target.value)} aria-label="Page">
-            {[...groups.entries()].map(([group, list]) => (
-              <optgroup key={group} label={group}>
-                {list.map((d) => (
-                  <option key={d.key} value={d.key}>
-                    {d.title}
-                    {d.status === "changed" ? " · draft changes" : d.status === "draft" ? " · draft" : d.status === "live" ? " · live" : ""}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          <PagePicker docs={docs} current={docKey} onPick={(key) => (!dirty || window.confirm("Leave without saving?")) && setDocKey(key)} />
           {staff.caps.includes("pages") ? (
             <button type="button" className="vex-btn ghost" onClick={() => setNewPage(true)}>
               + New page
@@ -794,6 +848,11 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
         <span className="vex-state">
           <strong>{busy || banner.title}</strong>
           {busy ? null : <span>{banner.detail}</span>}
+          {!busy && state?.path ? (
+            <a className="vex-visitor-link" href={state.path} target="_blank" rel="noreferrer" title="Opens the address as visitors see it (drafts are never shown there)">
+              View as visitor ↗
+            </a>
+          ) : null}
           {dirty ? <span className="vex-count">{editedCount(doc)} edited elements</span> : null}
         </span>
         {message ? (
@@ -844,6 +903,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
               }}
               itemActions={itemActions}
               addToList={addToList}
+              focusToken={focusToken}
             />
           </>
         ) : null}
@@ -894,6 +954,8 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
             structural={structural}
             pickImage={(apply) => setPicker(() => apply)}
             onUnpublish={unpublish}
+            unfinished={liveUnfinished}
+            onLocate={locateUnfinished}
             onDeleted={async () => {
               const list = await loadDocs()
               setDocKey(list[0]?.key ?? null)
@@ -986,6 +1048,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
           }}
           onClose={() => setReview(false)}
           onLocate={locate}
+          onLocateUnfinished={locateUnfinished}
           onState={(next) => {
             setState(next)
             void loadDocs()
@@ -1028,6 +1091,7 @@ function ReviewPanel({
   labelFor,
   onClose,
   onLocate,
+  onLocateUnfinished,
   onState,
   say,
 }: {
@@ -1037,6 +1101,7 @@ function ReviewPanel({
   labelFor(id: string): string
   onClose(): void
   onLocate(issue: Issue): void
+  onLocateUnfinished(u: Unfinished): void
   onState(next: PageState): void
   say(text: string, tone?: "ok" | "error" | "info"): void
 }) {
@@ -1049,6 +1114,12 @@ function ReviewPanel({
   const changes = useMemo(() => diffDocs(state.published, state.draft, original), [state, original])
   const blocking = report?.issues.filter((i) => i.severity === "block") ?? []
   const warnings = report?.issues.filter((i) => i.severity === "warn") ?? []
+  // Template words still in this draft (worked out by the server for exactly this revision).
+  const samples = state.unfinished.filter((u) => u.level === "sample")
+  const starters = state.unfinished.filter((u) => u.level === "starter")
+  const [keep, setKeep] = useState<Set<string>>(new Set())
+  const unconfirmed = starters.filter((u) => !keep.has(u.key))
+  const toFix = blocking.length + samples.length
   const liveRef = useRef<HTMLIFrameElement>(null)
   const draftRef = useRef<HTMLIFrameElement>(null)
 
@@ -1109,10 +1180,12 @@ function ReviewPanel({
   const publish = async () => {
     setPublishing(true)
     try {
-      const next = await api<PageState>("/edit/api/publish", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev }) })
+      const next = await api<PageState>("/edit/api/publish", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev, keep: starters.filter((u) => keep.has(u.key)).map((u) => u.key) }) })
       onState(next)
-      say(`Published at ${when(next.publishedAt)}. Visitors see this version now${state.kind === "fixed" ? "" : ` at ${state.path}`}.`, "ok")
+      const done = `Published. ${visitorSentence(next)}${starters.length ? " The wording you kept on purpose is recorded in the history." : ""}`
+      say(done, "ok")
       onClose()
+      void checkVisitorView(next).then((checked) => checked && say(`${done}${checked}`, checked.startsWith(" Careful") ? "error" : "ok"))
     } catch (e) {
       say((e as Error).message, "error")
     } finally {
@@ -1138,7 +1211,7 @@ function ReviewPanel({
         </div>
         <div className="vex-tabs inline" role="tablist">
           <button type="button" className={tab === "checks" ? "on" : ""} onClick={() => setTab("checks")}>
-            Checks {report ? `(${blocking.length} to fix, ${warnings.filter((i) => !i.preexisting).length} to look at)` : ""}
+            Checks {report ? `(${toFix} to fix, ${warnings.filter((i) => !i.preexisting).length + unconfirmed.length} to look at)` : ""}
           </button>
           <button type="button" className={tab === "changes" ? "on" : ""} onClick={() => setTab("changes")}>
             What changed ({changes.length})
@@ -1154,11 +1227,36 @@ function ReviewPanel({
             {error ? <p className="vex-error">The checks could not run: {error}</p> : null}
             {report ? (
               <>
-                <p className={blocking.length ? "vex-verdict bad" : "vex-verdict good"}>
-                  {blocking.length
-                    ? `${blocking.length} problem${blocking.length === 1 ? "" : "s"} would break the page for visitors. Publishing is blocked until ${blocking.length === 1 ? "it is" : "they are"} fixed.`
-                    : `Checked at desktop (${report.widths.desktop}px), tablet (${report.widths.tablet}px) and phone (${report.widths.mobile}px): nothing blocks publishing.`}
+                <p className={toFix ? "vex-verdict bad" : unconfirmed.length ? "vex-verdict warn" : "vex-verdict good"}>
+                  {toFix
+                    ? [
+                        samples.length ? `${samples.length} piece${samples.length === 1 ? "" : "s"} of template text ${samples.length === 1 ? "is" : "are"} still on the page.` : "",
+                        blocking.length ? `${blocking.length} problem${blocking.length === 1 ? "" : "s"} would break the page for visitors.` : "",
+                        `Publishing is blocked until ${toFix === 1 ? "it is" : "they are"} fixed.`,
+                      ].filter(Boolean).join(" ")
+                    : unconfirmed.length
+                      ? `Checked at every width and nothing is broken, but ${unconfirmed.length} part${unconfirmed.length === 1 ? " still has" : "s still have"} the wording ${unconfirmed.length === 1 ? "its" : "their"} section started with. Change ${unconfirmed.length === 1 ? "it" : "them"}, or confirm below that you mean to keep ${unconfirmed.length === 1 ? "it" : "them"}.`
+                      : `Checked at desktop (${report.widths.desktop}px), tablet (${report.widths.tablet}px) and phone (${report.widths.mobile}px): nothing blocks publishing.`}
                 </p>
+                <UnfinishedList
+                  title="Template text to replace"
+                  intro="These parts still show the template's sample words, which visitors would see as they are. They can't be published."
+                  items={samples}
+                  onLocate={onLocateUnfinished}
+                />
+                <UnfinishedList
+                  title="Starting wording to confirm"
+                  intro="These parts still have the generic wording their section came with. Change them, or keep them on purpose: your choice is saved in the page history."
+                  items={starters}
+                  onLocate={onLocateUnfinished}
+                  keep={keep}
+                  onKeep={(key, on) => setKeep((set) => {
+                    const next = new Set(set)
+                    if (on) next.add(key)
+                    else next.delete(key)
+                    return next
+                  })}
+                />
                 <IssueList title="Must fix before publishing" issues={blocking} onLocate={onLocate} />
                 <IssueList title="Worth a look (not blocking)" issues={warnings.filter((i) => !i.preexisting)} onLocate={onLocate} />
                 {warnings.some((i) => i.preexisting) ? (
@@ -1219,7 +1317,7 @@ function ReviewPanel({
             <div className="vex-compare">
               {(["live", "draft"] as const).map((which) => (
                 <figure key={which}>
-                  <figcaption>{which === "live" ? (state.publishedRev !== null ? "Live now" : state.kind === "fixed" ? "Live now (original page)" : "Live now (not published)") : "Your draft"}</figcaption>
+                  <figcaption>{which === "live" ? (state.visitor.shows === "published" ? "Live now (published version)" : state.visitor.shows === "original" ? `Live now (${ORIGINAL_NAME[state.original ?? "page"]})` : "Live now: “page not found”") : "Your draft"}</figcaption>
                   <div className="vex-frame-wrap" style={{ width: width * compareScale, height: 640 }}>
                     <iframe
                       ref={which === "live" ? liveRef : draftRef}
@@ -1240,12 +1338,60 @@ function ReviewPanel({
           <button type="button" className="vex-btn" onClick={onClose}>
             Back to editing
           </button>
-          <button type="button" className="vex-btn primary" disabled={!canPublish || !report || blocking.length > 0 || publishing || !!error} onClick={() => void publish()}>
-            {publishing ? "Publishing…" : blocking.length ? "Fix the problems to publish" : "Publish now"}
+          <button type="button" className="vex-btn primary" disabled={!canPublish || !report || toFix > 0 || unconfirmed.length > 0 || publishing || !!error} onClick={() => void publish()}>
+            {publishing ? "Publishing…" : samples.length && !blocking.length ? "Replace the template text to publish" : toFix ? "Fix the problems to publish" : unconfirmed.length ? "Confirm or change the wording to publish" : "Publish now"}
           </button>
         </div>
       </div>
     </div>
+  )
+}
+
+function UnfinishedList({
+  title,
+  intro,
+  items,
+  onLocate,
+  keep,
+  onKeep,
+}: {
+  title: string
+  intro: string
+  items: Unfinished[]
+  onLocate(u: Unfinished): void
+  keep?: Set<string>
+  onKeep?(key: string, on: boolean): void
+}) {
+  if (!items.length) return null
+  return (
+    <section className={`vex-issues vex-unfinished ${onKeep ? "starter" : "sample"}`}>
+      <h3>
+        {title} ({items.length})
+      </h3>
+      <p className="vex-muted">{intro}</p>
+      <ul>
+        {items.map((u) => (
+          <li key={u.key} className={u.level === "sample" ? "block" : "warn"}>
+            <div>
+              <strong>{u.where}</strong>
+            </div>
+            <p>{u.message}</p>
+            <p className="vex-muted">How to fix: {u.fix}</p>
+            <span className="vex-buttons">
+              <button type="button" className="vex-link" onClick={() => onLocate(u)}>
+                Show me
+              </button>
+              {onKeep && keep ? (
+                <label className="vex-check">
+                  <input type="checkbox" checked={keep.has(u.key)} onChange={(e) => onKeep(u.key, e.target.checked)} />
+                  Keep this wording: it's intended
+                </label>
+              ) : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 
@@ -1300,6 +1446,8 @@ function PagePanel({
   structural,
   pickImage,
   onUnpublish,
+  unfinished,
+  onLocate,
   onDeleted,
   say,
 }: {
@@ -1310,6 +1458,9 @@ function PagePanel({
   structural(next: PageDoc, label: string, select?: string | null): Promise<void>
   pickImage(apply: (src: string, alt: string) => void): void
   onUnpublish(): void
+  /** Template words in the draft as it is now (including unsaved changes). */
+  unfinished: Unfinished[]
+  onLocate(u: Unfinished): void
   onDeleted(): void
   say(text: string, tone?: "ok" | "error" | "info"): void
 }) {
@@ -1322,7 +1473,16 @@ function PagePanel({
       <section>
         <h2>{state.title}</h2>
         <p className="vex-muted">{state.path ? `Address: ${state.path}` : "Shared template"}</p>
-        {state.publishedRev !== null && staff.caps.includes("publish") ? (
+        <p className={`vex-visitor ${state.visitor.shows}`}>
+          <strong>What visitors see now</strong>
+          {visitorSentence(state)}
+          {state.path ? (
+            <a href={state.path} target="_blank" rel="noreferrer">
+              View as visitor ↗
+            </a>
+          ) : null}
+        </p>
+        {(state.publishedRev !== null || state.visitor.shows === "published") && staff.caps.includes("publish") ? (
           <button type="button" className="vex-btn danger small" onClick={onUnpublish}>
             Unpublish
           </button>
@@ -1332,7 +1492,11 @@ function PagePanel({
             type="button"
             className="vex-btn danger small"
             onClick={async () => {
-              if (!window.confirm("Delete this page? It is not live, and an admin can bring it back from the database if needed.")) return
+              const what =
+                state.original === "article"
+                  ? "Delete this editor copy of the article? Nothing changes for visitors: they keep seeing the original article from the site's code."
+                  : "Delete this page? It is not on the website, so visitors notice nothing. An admin can bring it back from the database if needed."
+              if (!window.confirm(what)) return
               try {
                 await api("/edit/api/docs", { method: "DELETE", body: JSON.stringify({ key: state.key }) })
                 say("Page deleted.", "ok")
@@ -1346,6 +1510,25 @@ function PagePanel({
           </button>
         ) : null}
       </section>
+
+      {unfinished.length ? (
+        <section className="vex-unfinished-panel">
+          <h3>Still to finish ({unfinished.length})</h3>
+          <p className="vex-muted">Template words still on this page. Sample text can't be published; starting wording can be kept if you confirm it when publishing.</p>
+          <ul>
+            {unfinished.map((u) => (
+              <li key={u.key} className={u.level}>
+                <button type="button" onClick={() => onLocate(u)}>
+                  <span>{u.where}</span>
+                  <em>
+                    {u.level === "sample" ? "replace" : "check"} “{u.text.length > 40 ? `${u.text.slice(0, 40)}…` : u.text}”
+                  </em>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {built ? (
         <section>
@@ -1519,7 +1702,7 @@ function NewPageDialog({ onClose, onCreated }: { onClose(): void; onCreated(key:
               <input type="radio" checked={isPost} onChange={() => setStarter("post")} /> A blog post (in the site's article design)
             </label>
           </fieldset>
-          <p className="vex-muted">The page is not live until it is reviewed and published. Until then its address shows “page not found”.</p>
+          <p className="vex-muted">Nothing is on the website until it is reviewed and published. Until then visitors get “page not found” at this address.</p>
           {error ? <p className="vex-error">{error}</p> : null}
         </div>
         <div className="vex-modal-foot">

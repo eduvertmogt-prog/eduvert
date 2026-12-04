@@ -130,11 +130,33 @@ export interface DocRules {
   sections?: { allowed: string[]; max: number }
 }
 
+/**
+ * The words a library section starts with, so unfinished pages can be caught before publishing (see unfinished.ts).
+ * - "sample": template text that is never real content ("Card name", "Write the paragraph here."). Publishing is
+ *   blocked while it is on the page.
+ * - "starter": generic wording that may well be kept ("How it works"). Publishing asks staff to confirm it, and the
+ *   confirmation is recorded in the page history.
+ * Words that are real, site-wide copy (the booking button) are not listed and never flagged.
+ */
+export type CopyLevel = "sample" | "starter"
+export interface StartingWords {
+  text: string
+  level: CopyLevel
+  /** What staff call this part: "Heading", "Card name". */
+  label: string
+}
+export interface SectionCopy {
+  /** By field id, as in `elements` ("title"). */
+  words?: Record<string, StartingWords>
+  /** By list id, as in `lists` ("items"): each starting item's words, and the words of an item staff add. */
+  lists?: Record<string, { itemLabel: string; coded: Record<string, StartingWords>[]; added: Record<string, StartingWords> }>
+}
+
 /** What the validator needs to know about the site. */
 export interface SiteRules {
   fonts: Record<string, string>
   /** Section types and their own element and list rules (ids inside a section are relative: "title", "faqs"). */
-  sectionTypes?: Record<string, { lists?: Record<string, ListRule>; elements?: DocRules["elements"] }>
+  sectionTypes?: Record<string, { label?: string; lists?: Record<string, ListRule>; elements?: DocRules["elements"]; copy?: SectionCopy }>
 }
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,120}$/

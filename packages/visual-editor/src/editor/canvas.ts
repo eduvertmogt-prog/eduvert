@@ -30,6 +30,11 @@ export interface CanvasCallbacks {
   locked(id: string): { lock: "content" | "geometry" | "all"; why?: string } | null
   /** Most characters allowed in this element's text (server rules), if limited. */
   maxText(id: string): number | null
+  /**
+   * Blog post text with formatting (bold, italic, links, lists, tables) is edited in the editor panel's formatting
+   * controls, never as plain text on the page (plain-text editing would drop its links and formatting).
+   */
+  onFormattedEdit?(id: string): void
 }
 
 /** What the inspector needs to know about an element on the canvas. */
@@ -55,7 +60,7 @@ export interface ElementFacts {
   /** The sentence this text is part of (headings split into several parts). */
   sentence: string | null
   /** The repeated block this element is an item of (or inside). */
-  item: { listId: string; key: string; index: number; count: number; min: number; max: number; label: string; itemLabel: string; why: string; variants: string[] } | null
+  item: { listId: string; key: string; index: number; count: number; min: number; max: number; label: string; itemLabel: string; why: string; variants: string[]; variant: string | null } | null
   /** The repeated block this element is itself the container of. */
   listbox: { listId: string; count: number; min: number; max: number; label: string; itemLabel: string; why: string; variants: string[] } | null
 }
@@ -369,7 +374,7 @@ export class Canvas {
     if (itemEl && boxOfItem && itemEl.dataset.veList) {
       const facts = listFacts(boxOfItem, itemEl.dataset.veList)
       const siblings = Array.from(boxOfItem.querySelectorAll<HTMLElement>(`[data-ve-list="${CSS.escape(itemEl.dataset.veList)}"][data-ve-item]`))
-      item = { ...facts, key: itemEl.dataset.veItem!, index: siblings.indexOf(itemEl) }
+      item = { ...facts, key: itemEl.dataset.veItem!, index: siblings.indexOf(itemEl), variant: itemEl.dataset.veVariant ?? null }
     }
     const listbox = el.dataset.veListbox ? listFacts(el, el.dataset.veListbox) : null
     return {
@@ -678,6 +683,10 @@ export class Canvas {
     if (this.selectedId !== id) {
       this.select(id)
       this.callbacks.onSelect(id)
+    }
+    if (el.dataset.veFormat && el.dataset.veFormat !== "date") {
+      this.callbacks.onFormattedEdit?.(id)
+      return
     }
     this.editing = el
     this.editingBefore = el.textContent ?? ""

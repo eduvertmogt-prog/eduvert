@@ -1091,3 +1091,386 @@ button.vex-pill {
 
 .vex-preexisting { margin: 12px 0; color: #475569; }
 .vex-preexisting summary { cursor: pointer; font-size: 13px; }
+
+/* ---- finding a page or post (search, groups, what visitors see) ---- */
+.vex-picker {
+  position: relative;
+  min-width: 0;
+}
+.vex-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  max-width: min(380px, 30vw);
+  padding: 0 10px;
+  border: 1px solid #374151;
+  border-radius: 7px;
+  background: #1f2937;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.vex-picker-title {
+  overflow: hidden;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vex-picker-btn .vex-chip {
+  flex: none;
+}
+.vex-picker-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 8px;
+  width: min(520px, calc(100vw - 16px));
+  max-height: min(72vh, 640px);
+  padding: 10px;
+  border: 1px solid var(--vex-line);
+  border-radius: 12px;
+  background: var(--vex-panel);
+  color: var(--vex-ink);
+  box-shadow: 0 16px 40px rgba(16, 24, 40, 0.22);
+}
+.vex-picker-pop .vex-text {
+  height: 38px;
+  font-size: 14px;
+}
+.vex-picker-scopes {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--vex-bg);
+}
+.vex-picker-scopes button {
+  flex: 1;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--vex-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.vex-picker-scopes button.on {
+  background: #fff;
+  color: var(--vex-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+.vex-picker-scopes em {
+  margin-left: 4px;
+  color: var(--vex-muted);
+  font-style: normal;
+  font-size: 11px;
+}
+.vex-picker-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.vex-picker-group {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 8px 6px 4px;
+  background: var(--vex-panel);
+  color: var(--vex-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.vex-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vex-picker-item.active {
+  background: #eef2ff;
+}
+.vex-picker-item.current strong::before {
+  content: "✓ ";
+  color: var(--vex-accent);
+}
+.vex-picker-name {
+  display: grid;
+  min-width: 0;
+}
+.vex-picker-name strong,
+.vex-picker-name small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vex-picker-name strong {
+  font-weight: 600;
+}
+.vex-picker-name small {
+  color: var(--vex-muted);
+  font-size: 12px;
+}
+.vex-picker-more {
+  margin: 2px 8px 8px;
+}
+.vex-chip {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vex-chip.live {
+  background: #ecfdf3;
+  color: #067647;
+}
+.vex-chip.draft {
+  background: #fffaeb;
+  color: #93370d;
+}
+.vex-chip.original {
+  background: #f2f4f7;
+  color: #344054;
+}
+.vex-chip.offline {
+  background: #fef3f2;
+  color: #b42318;
+}
+@media (max-width: 760px) {
+  .vex-picker-btn {
+    max-width: calc(100vw - 150px);
+  }
+  .vex-picker-btn .vex-chip {
+    display: none;
+  }
+  .vex-picker-pop {
+    position: fixed;
+    top: 52px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: calc(100vh - 70px);
+  }
+}
+
+/* ---- what visitors see ---- */
+.vex-visitor-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.vex-visitor {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border-left: 4px solid #98a2b3;
+  background: #f9fafb;
+}
+.vex-visitor.published {
+  border-left-color: #17b26a;
+  background: #f6fef9;
+}
+.vex-visitor.missing {
+  border-left-color: #d92d20;
+  background: #fffbfa;
+}
+.vex-visitor a {
+  width: fit-content;
+  color: var(--vex-accent);
+  font-weight: 600;
+}
+
+/* ---- unfinished content ---- */
+.vex-verdict.warn {
+  background: #fffaeb;
+  color: #93370d;
+}
+.vex-unfinished .vex-muted {
+  margin: 0 0 8px;
+}
+.vex-unfinished label.vex-check {
+  font-weight: 600;
+}
+.vex-unfinished-panel ul {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.vex-unfinished-panel button {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--vex-line);
+  border-left: 4px solid #f79009;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vex-unfinished-panel li.sample button {
+  border-left-color: #d92d20;
+}
+.vex-unfinished-panel em {
+  color: var(--vex-muted);
+  font-style: normal;
+}
+
+/* ---- post text: formatting buttons, lists and tables ---- */
+.vex-post-text {
+  display: grid;
+  gap: 8px;
+}
+.vex-rich-tools {
+  display: grid;
+  gap: 6px;
+}
+.vex-rich-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.vex-rich-buttons button {
+  min-width: 36px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--vex-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.vex-rich-buttons button:hover {
+  background: #f9fafb;
+}
+.vex-rich-link,
+.vex-rich-linkform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.vex-rich-link code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--vex-bg);
+  word-break: break-all;
+}
+.vex-rich-linkform .vex-text {
+  flex: 1 1 180px;
+}
+.vex-rich-error {
+  color: var(--vex-danger);
+}
+.vex-rich {
+  min-height: 96px;
+  max-height: 46vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline: none;
+}
+.vex-rich:focus {
+  border-color: var(--vex-accent);
+  box-shadow: 0 0 0 3px rgba(59, 91, 253, 0.15);
+}
+.vex-rich a {
+  color: #175cd3;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.vex-rich strong {
+  font-weight: 700;
+}
+.vex-list-editor ol {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.vex-list-editor li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 6px;
+}
+.vex-list-editor li.sub {
+  margin-left: 22px;
+}
+.vex-list-mark {
+  padding-top: 8px;
+  color: var(--vex-muted);
+  font-weight: 700;
+  text-align: right;
+}
+.vex-list-editor .vex-rich,
+.vex-table-editor .vex-rich {
+  min-height: 36px;
+  padding: 6px 8px;
+}
+.vex-list-row-tools {
+  grid-column: 2;
+  display: flex;
+  gap: 2px;
+  justify-content: flex-end;
+}
+.vex-inline-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vex-inline-number input {
+  width: 64px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font: inherit;
+}
+.vex-table-scroll {
+  overflow-x: auto;
+}
+.vex-table-editor table {
+  border-collapse: collapse;
+}
+.vex-table-editor td {
+  min-width: 120px;
+  padding: 2px;
+  vertical-align: top;
+}
+.vex-table-editor td.vex-table-tool {
+  min-width: 0;
+  text-align: center;
+}

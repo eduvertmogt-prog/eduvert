@@ -124,7 +124,8 @@ export const publishRoute = {
     assertSameOrigin(request)
     const staff = await requireStaff(request, "publish")
     const body = await bodyOf(request)
-    return json(await publish(staff, await docInfo(body.key), Number(body.rev)))
+    // `keep`: starter wording staff confirmed on purpose (recorded with the published version).
+    return json(await publish(staff, await docInfo(body.key), Number(body.rev), body.keep))
   }),
 }
 

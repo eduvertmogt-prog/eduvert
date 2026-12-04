@@ -3,7 +3,9 @@ import { env } from "cloudflare:workers"
 import { cookies } from "next/headers"
 import { conformDoc, DocError, emptyDoc, upgradeDoc, validateDoc, type DocRules, type PageDoc, type SectionRef } from "./schema"
 import { SITE, SITE_RULES } from "../site"
+import { codedPost } from "../site-server"
 import { postFromDoc, POST_RULES } from "./post"
+import { unfinishedContent, type Unfinished } from "./unfinished"
 
 /**
  * Visual editor, server side. Shared by both sites (packages/visual-editor).
@@ -218,6 +220,14 @@ export function errorResponse(error: unknown) {
 /* ---------- which documents exist ---------- */
 
 export type DocKind = "fixed" | "template" | "composed" | "post"
+/**
+ * What the site shows at the address when nothing from the editor is published there: its own coded page, its own
+ * coded article (posts imported from an existing article), the coded design (a shared template), or nothing at all
+ * (pages and posts made in the editor: "page not found").
+ */
+export type Original = "page" | "article" | "design" | null
+/** What visitors get right now: the version published from the editor, the site's original, or "page not found". */
+export type VisitorView = "published" | "original" | "missing"
 export interface DocInfo {
   key: string
   kind: DocKind
@@ -229,7 +239,12 @@ export interface DocInfo {
   /** Pages that share this template (template documents). */
   usedBy?: string[]
   rules: DocRules | undefined
+  original: Original
 }
+
+const ORIGINAL_OF_KIND: Record<"fixed" | "template", Original> = { fixed: "page", template: "design" }
+/** Posts live under the site's post prefix; one imported from a coded article falls back to that article. */
+const originalOfPost = (key: string): Original => (codedPost(key.slice(`page:${POSTS}/`.length)) ? "article" : null)
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,8}$/
 const POST_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,24}$/
@@ -239,7 +254,7 @@ export const pageKey = (path: string) => `page:${path}`
 export async function docInfo(key: unknown): Promise<DocInfo> {
   if (typeof key !== "string" || key.length > 200) throw new HttpError(400, "Choose a page.")
   const fixed = SITE_RULES.docs[key]
-  if (fixed) return { key, ...fixed, rules: fixed.rules }
+  if (fixed) return { key, ...fixed, rules: fixed.rules, original: ORIGINAL_OF_KIND[fixed.kind] }
   if (key.startsWith("page:")) {
     const [row] = await query<{ kind: DocKind; title: string; template: string | null }>(
       `select kind, title, template from ve_pages where path = $1 and kind in ('composed', 'post') and deleted_at is null`,
@@ -248,7 +263,7 @@ export async function docInfo(key: unknown): Promise<DocInfo> {
     if (row) {
       const path = key.slice(5)
       const rules = row.kind === "composed" ? SITE_RULES.composedRules : POST_RULES
-      return { key, kind: row.kind, title: row.title, path, rules, template: row.template ?? undefined }
+      return { key, kind: row.kind, title: row.title, path, rules, template: row.template ?? undefined, original: row.kind === "post" ? originalOfPost(key) : null }
     }
   }
   throw new HttpError(400, "This page is not set up for the editor.")
@@ -262,15 +277,26 @@ export async function listDocs() {
     `select path, draft_rev, published_rev, published_at from ve_pages`,
   )
   const state = new Map(states.map((s) => [s.path, s]))
-  const fixed = Object.entries(SITE_RULES.docs).map(([key, info]) => ({ key, kind: info.kind, title: info.title, path: info.path, group: info.group ?? (info.kind === "template" ? "Shared templates" : "Pages"), ...stateOf(state.get(key)) }))
-  const made = extra.map((r) => ({ key: r.path, kind: r.kind, title: r.title, path: r.path.slice(5), group: r.kind === "post" ? "Blog posts" : "New pages", ...stateOf(r) }))
+  const fixed = Object.entries(SITE_RULES.docs).map(([key, info]) => {
+    const original = ORIGINAL_OF_KIND[info.kind]
+    return { key, kind: info.kind, title: info.title, path: info.path, group: info.group ?? (info.kind === "template" ? "Shared templates" : "Pages"), original, ...stateOf(state.get(key), original) }
+  })
+  const made = extra.map((r) => {
+    const original = r.kind === "post" ? originalOfPost(r.path) : null
+    return { key: r.path, kind: r.kind, title: r.title, path: r.path.slice(5), group: r.kind === "post" ? "Blog posts" : "New pages", original, ...stateOf(r, original) }
+  })
   return [...fixed, ...made]
 }
 
-function stateOf(row: { draft_rev: number; published_rev: number | null } | undefined) {
-  if (!row || row.draft_rev === 0) return { status: "untouched" as const }
-  if (row.published_rev === null) return { status: "draft" as const }
-  return { status: row.published_rev === row.draft_rev ? ("live" as const) : ("changed" as const) }
+/**
+ * The list's state per document, from the database (one query for every document; the open page reads the live store
+ * itself, see pageState). `shows`: what visitors get at the address now.
+ */
+function stateOf(row: { draft_rev: number; published_rev: number | null } | undefined, original: Original) {
+  const shows: VisitorView = row && row.published_rev !== null ? "published" : original ? "original" : "missing"
+  if (!row || row.draft_rev === 0) return { status: "untouched" as const, shows }
+  if (row.published_rev === null) return { status: "draft" as const, shows }
+  return { status: row.published_rev === row.draft_rev ? ("live" as const) : ("changed" as const), shows }
 }
 
 /* ---------- drafts, publishing, history ---------- */
@@ -296,6 +322,15 @@ export interface PageState {
   companion: PageDoc | null
   /** Edits in the stored draft that the current rules no longer allow (dropped) or that need fixing before saving. */
   draftNotes: { removed: string[]; problems: string[] }
+  /** What the site shows here without a published version (see Original). */
+  original: Original
+  /**
+   * What visitors get at this address right now, read from the live store visitors are served from (not from the
+   * database's record of it). `recordMatches` is false if the two disagree (a publish that half failed).
+   */
+  visitor: { shows: VisitorView; recordMatches: boolean }
+  /** Template words still in the saved draft (unfinished.ts). Sample text blocks publishing; starter words need a confirmation. */
+  unfinished: Unfinished[]
 }
 
 export async function pageState(info: DocInfo): Promise<PageState> {
@@ -316,6 +351,8 @@ export async function pageState(info: DocInfo): Promise<PageState> {
   )
   const rev = row?.draft_rev ?? 0
   const draft = conformed(row?.draft, info.rules)
+  const inStore = await liveCopyExists(info.key)
+  const shows: VisitorView = inStore ? "published" : info.original ? "original" : "missing"
   const [check] = await query<{ rev: number; blocking: number; warnings: number; checked_at: string; by: string | null; fresh: boolean }>(
     `select c.rev, c.blocking, c.warnings, c.checked_at, s.name as by,
             (c.checked_at > now() - make_interval(mins => $3) and c.checker_version = $4) as fresh
@@ -340,6 +377,9 @@ export async function pageState(info: DocInfo): Promise<PageState> {
     published: row?.published ? conformed(row.published, info.rules).doc : null,
     check: check ? { rev: check.rev, blocking: check.blocking, warnings: check.warnings, at: check.checked_at, by: check.by, fresh: check.fresh } : null,
     draftNotes: { removed: draft.removed, problems: draft.problems },
+    original: info.original,
+    visitor: { shows, recordMatches: inStore === (row?.published_rev != null) },
+    unfinished: unfinishedContent(info.kind, draft.doc, SITE_RULES.site, info.rules),
     companion: info.template ? await publishedDoc(`template:${info.template}`) : info.kind === "template" && info.path ? await publishedDoc(pageKey(info.path)) : null,
   }
 }
@@ -405,31 +445,58 @@ export async function recordCheck(staff: Staff, info: DocInfo, rev: number, repo
   return pageState(info)
 }
 
-/** Publish the saved draft: refused unless the exact revision passed the checks. */
-export async function publish(staff: Staff, info: DocInfo, expectedRev: number) {
+/** Whether the live store holds a published copy of this document (what a visitor's page view reads). */
+async function liveCopyExists(key: string): Promise<boolean> {
+  try {
+    return Boolean(((await bindings.VE_PUBLISHED?.get(key, "json")) as { doc?: unknown } | null)?.doc)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Publish the saved draft: refused unless the exact revision passed the checks and has no template text left.
+ * `keep`: the starter wording staff confirmed on purpose (keys of unfinished findings); recorded with the version.
+ */
+export async function publish(staff: Staff, info: DocInfo, expectedRev: number, keep: unknown = []) {
   const store = publishedStore()
   const state = await pageState(info)
   if (state.rev === 0) throw new HttpError(409, "Save a draft before publishing.")
   if (state.rev !== expectedRev) throw conflict(state)
+  // Template text first: it is the reason most worth knowing, whatever the layout checks say.
+  const kept = Array.isArray(keep) ? keep.filter((k): k is string => typeof k === "string" && k.length <= 400).slice(0, 200) : []
+  const samples = state.unfinished.filter((u) => u.level === "sample")
+  if (samples.length) {
+    throw new HttpError(409, `This draft still has ${samples.length} piece${samples.length === 1 ? "" : "s"} of template text (for example ${samples[0].where}: “${samples[0].text}”). Replace ${samples.length === 1 ? "it" : "them"} with real content, then publish.`, { unfinished: state.unfinished })
+  }
   if (!state.check || state.check.rev !== state.rev || !state.check.fresh) {
     throw new HttpError(409, "Run the publishing checks on this draft first (Review & publish).", { needsCheck: true })
   }
   if (state.check.blocking > 0) {
     throw new HttpError(409, `This draft has ${state.check.blocking} problem${state.check.blocking === 1 ? "" : "s"} that would break the page. Fix them, then check again.`, { blocked: true })
   }
+  const unconfirmed = state.unfinished.filter((u) => u.level === "starter" && !kept.includes(u.key))
+  if (unconfirmed.length) {
+    throw new HttpError(409, `Confirm or change the starting wording first: ${unconfirmed.map((u) => `${u.where} (“${u.text}”)`).join("; ")}.`, { unfinished: state.unfinished, needsConfirm: true })
+  }
+  const confirmed = state.unfinished.filter((u) => u.level === "starter")
+  const note = confirmed.length ? `Kept starting wording on purpose: ${confirmed.map((u) => `${u.where} “${u.text}”`).join("; ")}`.slice(0, 1000) : null
   const doc = validateDoc(state.draft, SITE_RULES.site, info.rules)
   await query(`update ve_pages set published = $2::jsonb, published_rev = draft_rev, published_at = now(), published_by = $3 where path = $1`, [
     info.key,
     JSON.stringify(doc),
     staff.id,
   ])
-  await query(`insert into ve_versions (path, kind, doc, rev, created_by) values ($1, 'published', $2::jsonb, $3, $4)`, [info.key, JSON.stringify(doc), state.rev, staff.id])
+  await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'published', $2::jsonb, $3, $4, $5)`, [info.key, JSON.stringify(doc), state.rev, staff.id, note])
   await store.put(info.key, JSON.stringify({ doc, rev: state.rev, at: new Date().toISOString() }))
   if (info.kind === "post") await writePostIndex()
   return pageState(info)
 }
 
-/** Take the edits off the live site. Coded pages show their coded version again; built pages and posts go offline. */
+/**
+ * Take the published version off the live site. What visitors get afterwards depends on the address (see Original):
+ * coded pages and imported articles show the site's own version again; pages and posts made in the editor go offline.
+ */
 export async function unpublish(staff: Staff, info: DocInfo) {
   const store = publishedStore()
   await query(`update ve_pages set published = null, published_rev = null, published_at = null, published_by = null where path = $1`, [info.key])
@@ -514,6 +581,8 @@ export async function createDoc(staff: Staff, kind: "composed" | "post", title: 
   const path = kind === "post" ? `${POSTS}/${slug}` : `${SITE_RULES.composedPrefix}/${slug}`
   const reserved = kind === "composed" && SITE_RULES.reservedPaths.some((p) => path === p || path.startsWith(`${p}/`))
   if (reserved || SITE_RULES.docs[pageKey(path)]) throw new HttpError(409, "That address is already used by the site.")
+  // An article in the site's code already answers at this address (importing one passes its content as `initial`).
+  if (kind === "post" && initial === undefined && codedPost(slug as string)) throw new HttpError(409, "An article with that address is already on the site. Find it under Blog posts to edit it, or choose another address.")
   const key = pageKey(path)
   const [existing] = await query<{ path: string }>(`select path from ve_pages where path = $1`, [key])
   if (existing) throw new HttpError(409, "A page with that address already exists (it may be in the bin).")

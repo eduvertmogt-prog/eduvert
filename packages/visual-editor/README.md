@@ -23,11 +23,12 @@ node packages/visual-editor/sync.mjs ../path/to/website --check   # report wheth
 | File | What it does |
 |---|---|
 | `schema.ts` | The document format, the site's rules (locks, list sizes, text limits, sections) and the validator the server uses for every save and publish |
-| `server.ts`, `api.ts` | Drafts, versions, publishing (only with a fresh, passing check for that exact draft), restore, pages, posts, media, staff access |
+| `server.ts`, `api.ts` | Drafts, versions, publishing (only with a fresh, passing check for that exact draft and no template text left), restore, pages, posts, media, staff access; what visitors see at each address |
+| `unfinished.ts` | Template text still on a page (sample words block publishing; generic starter words need a recorded confirmation) |
 | `page.tsx`, `runtime-*.ts` | `vePage()` makes a coded page editable; templates merge a shared design under each page's own words |
 | `vite-plugin.ts` | Prepares every element of the site's components at build time (ids, text and image hooks) |
-| `editor/` | The editor: canvas, inspector, publishing checks (`checker.ts`), review, history, media library |
-| `post.ts`, `post-import.ts` | Blog posts: blocks, safe text markup, importing existing articles |
+| `editor/` | The editor: canvas, inspector, publishing checks (`checker.ts`), review, history, media library, page and post finder (`page-picker.tsx`), formatting buttons for post text (`post-text.tsx`), status words (`status.ts`) |
+| `post.ts`, `post-import.ts` | Blog posts: blocks, safe text markup (and writing it back from the formatting buttons), importing existing articles |
 | `sso.ts` | Sign-in with a CRM account (the CRM side is `crm/src/lib/cms/sso.ts`) |
 | `migrations/` | Database tables (run once per site database) |
 
@@ -38,3 +39,20 @@ with the original design. Publishing is blocked for text that is hard to read, t
 links covered, sideways scrolling, cut-off or empty text, and the same word twice in a row. Problems the coded page
 already had are listed separately and never block. The server refuses to publish without a passing check for exactly
 that draft (checks expire after an hour, and when the checker is updated).
+
+## What visitors see
+
+The editor always says what visitors get at the address right now, read from the live store visitors are served
+from: the version published from the editor, the site's own original (a coded page, a coded article that a post was
+imported from, or the coded design of a shared template), or "page not found" (pages and posts made in the editor
+that are not published). Unpublishing says which of these comes back. Each site tells the core which articles exist
+in its code through `ve/site-server.ts` (server only).
+
+## Unfinished pages
+
+Each site's section library declares the words its sections start with (`copy` in `ve/library.ts`): "sample" words
+are template text that is never real content ("Card name"), "starter" words are generic but may be kept ("How it
+works"). Review & publish lists every part still showing them, says where it is and takes staff to it; the server
+refuses to publish while sample text is left, and publishes starter words only when staff confirm each one (the
+confirmation is saved with the published version in the history). New blog posts, new post blocks, image blocks
+without an image and untyped new list items on coded pages are caught the same way.
