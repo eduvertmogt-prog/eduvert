@@ -57,6 +57,12 @@ export function visitorSentence(state: VisitorFacts): string {
 }
 
 /** What unpublishing will do for visitors, for the confirmation. */
+/**
+ * Live copies are read from Cloudflare KV, whose copies in each location refresh within about a minute: a publish or
+ * an unpublish is not instant for every visitor, and staff are told so.
+ */
+export const REACH_NOTE = "It can take about a minute to reach every visitor."
+
 export function unpublishConsequence(state: VisitorFacts): string {
   if (state.kind === "template" && state.sitewide) return "Every page goes back to the coded header and footer."
   if (state.kind === "template") return `All ${state.usedBy?.length ?? 0} pages that use this design go back to the coded design.`

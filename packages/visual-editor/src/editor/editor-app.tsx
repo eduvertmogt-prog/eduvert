@@ -28,7 +28,7 @@ import {
 import { Inspector, type ElementInfo, type ListActions } from "./inspector"
 import { MediaLibrary } from "./media-library"
 import { PagePicker, type PickerDoc } from "./page-picker"
-import { ORIGINAL_NAME, unpublishConsequence, visitorSentence, when } from "./status"
+import { ORIGINAL_NAME, REACH_NOTE, unpublishConsequence, visitorSentence, when } from "./status"
 import { unfinishedContent, type Unfinished } from "../unfinished"
 import { ssoErrorMessage } from "../sso-messages"
 import "./editor.css"
@@ -703,12 +703,12 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     if (!state) return
     // Exactly what visitors will get afterwards: the site's own version where it has one, otherwise nothing.
     const after = unpublishConsequence(state)
-    if (!window.confirm(`Unpublish? ${after} Your draft is kept.`)) return
+    if (!window.confirm(`Unpublish? ${after} ${REACH_NOTE} Your draft is kept.`)) return
     setBusy("Unpublishing…")
     try {
       const next = await api<PageState>("/edit/api/unpublish", { method: "POST", body: JSON.stringify({ key: state.key }) })
       setState(next)
-      say(`Unpublished. ${visitorSentence(next)}`, "ok")
+      say(`Unpublished. ${visitorSentence(next)} ${REACH_NOTE}`, "ok")
       void checkVisitorView(next).then((checked) => checked && say(`Unpublished. ${visitorSentence(next)}${checked}`, checked.startsWith(" Careful") ? "error" : "ok"))
       void openHistory()
       void loadDocs()
@@ -1191,7 +1191,7 @@ function ReviewPanel({
     try {
       const next = await api<PageState>("/edit/api/publish", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev, keep: starters.filter((u) => keep.has(u.key)).map((u) => u.key) }) })
       onState(next)
-      const done = `Published. ${visitorSentence(next)}${starters.length ? " The wording you kept on purpose is recorded in the history." : ""}`
+      const done = `Published. ${visitorSentence(next)} ${REACH_NOTE}${starters.length ? " The wording you kept on purpose is recorded in the history." : ""}`
       say(done, "ok")
       onClose()
       void checkVisitorView(next).then((checked) => checked && say(`${done}${checked}`, checked.startsWith(" Careful") ? "error" : "ok"))

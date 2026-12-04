@@ -37,3 +37,8 @@ test("secrets are compared fully (length and every character)", () => {
   assert.equal(sameSecret(SECRET, `y${SECRET.slice(1)}`), false);
   assert.equal(sameSecret("", SECRET), false);
 });
+
+test("a member id that isn't a CRM id is never active (no database needed to refuse it)", async () => {
+  const { memberActive } = await import("./sso.ts");
+  for (const bad of [undefined, 3, "", "abc", "'; drop table profiles; --", "x".repeat(36)]) assert.equal(await memberActive(bad), false, String(bad));
+});

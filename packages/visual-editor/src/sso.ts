@@ -1,5 +1,6 @@
 import { b64, createSession, errorResponse, query, sessionCookie } from "./server"
 import { SITE } from "../site"
+import { crmConfig as crm } from "./crm-link"
 import type { SsoError } from "./sso-messages"
 
 /**
@@ -27,18 +28,6 @@ const STATE_COOKIE = "ve_sso_state"
 export const localSignInAllowed = () => process.env.VE_LOCAL_SIGNIN?.trim() === "1" || !crm()
 
 
-function crm(): { origin: string; secret: string } | null {
-  const url = process.env.CRM_SSO_URL?.trim()
-  const secret = process.env.CRM_SSO_SECRET?.trim()
-  if (!url || !secret || secret.length < 32) return null
-  try {
-    const parsed = new URL(url)
-    if (parsed.protocol !== "https:" && parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1") return null
-    return { origin: parsed.origin, secret }
-  } catch {
-    return null
-  }
-}
 
 const back = (request: Request, code?: SsoError, cookies: string[] = []) => {
   const url = new URL("/edit", request.url)

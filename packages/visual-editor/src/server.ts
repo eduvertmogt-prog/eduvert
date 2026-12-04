@@ -6,6 +6,7 @@ import { SITE, SITE_RULES } from "../site"
 import { codedPost } from "../site-server"
 import { postFromDoc, POST_RULES } from "./post"
 import { unfinishedContent, type Unfinished } from "./unfinished"
+import { crmCheckOutcome, crmMemberActive, crmSessionStep } from "./crm-link"
 
 /**
  * Visual editor, server side. Shared by both sites (packages/visual-editor).
@@ -205,13 +206,25 @@ function tokenFromCookieHeader(header: string | null) {
 
 async function staffForToken(token: string | undefined): Promise<Staff | null> {
   if (!token) return null
-  const [row] = await query<StaffRow & { via: Staff["via"] }>(
-    `select s.id::text, s.email, s.name, s.role, s.crm_user_id, x.via
+  const hash = await sha256(token)
+  const [row] = await query<StaffRow & { via: Staff["via"]; checked_ago: number }>(
+    `select s.id::text, s.email, s.name, s.role, s.crm_user_id, x.via, extract(epoch from now() - x.crm_checked_at)::float8 as checked_ago
        from ve_sessions x join ve_staff s on s.id = x.staff_id
       where x.token_hash = $1 and x.expires_at > now() and s.active`,
-    [await sha256(token)],
+    [hash],
   )
-  return row ? toStaff(row, row.via) : null
+  if (!row) return null
+  // Signed in through the CRM: re-checked with the CRM at most once a minute, so deactivating someone there ends their
+  // editor access here too. If the CRM can't be reached, a recently checked session carries on for a while.
+  if (row.via === "crm" && crmSessionStep(row.checked_ago) === "check") {
+    const active = await crmMemberActive(row.crm_user_id)
+    if (crmCheckOutcome(active, row.checked_ago) === "end") {
+      if (active === false) await query(`delete from ve_sessions where staff_id = $1::uuid and via = 'crm'`, [row.id])
+      return null
+    }
+    if (active === true) await query(`update ve_sessions set crm_checked_at = now() where token_hash = $1`, [hash])
+  }
+  return toStaff(row, row.via)
 }
 
 export const staffForRequest = (request: Request) => staffForToken(tokenFromCookieHeader(request.headers.get("cookie")))
@@ -526,6 +539,7 @@ export async function publish(staff: Staff, info: DocInfo, expectedRev: number, 
   await query(`insert into ve_versions (path, kind, doc, rev, created_by, note) values ($1, 'published', $2::jsonb, $3, $4, $5)`, [info.key, JSON.stringify(doc), state.rev, staff.id, note])
   await store.put(info.key, JSON.stringify({ doc, rev: state.rev, at: new Date().toISOString() }))
   if (info.kind === "post") await writePostIndex()
+  await bumpContentVersion()
   return pageState(info)
 }
 
@@ -544,7 +558,16 @@ export async function unpublish(staff: Staff, info: DocInfo) {
     [info.key, staff.id],
   )
   if (info.kind === "post") await writePostIndex()
+  await bumpContentVersion()
   return pageState(info)
+}
+
+/**
+ * Visitors' cached pages (page-cache.ts) carry the site's content version in their key: a new one after every publish
+ * and unpublish, so no cached page outlives the change.
+ */
+async function bumpContentVersion() {
+  await bindings.VE_PUBLISHED?.put("ve:version", `${Date.now()}`)
 }
 
 /* ---------- posts ---------- */

@@ -68,3 +68,40 @@ describe("CRM sign-in errors", () => {
     assert.match(message, /didn't finish/)
   })
 })
+
+describe("CRM deactivation ends editor access (no second step)", async () => {
+  const { crmCheckOutcome, crmSessionStep, CRM_RECHECK_SECONDS, CRM_GRACE_MINUTES } = await import("../crm-link.ts")
+  test("a CRM session is re-checked once a minute", () => {
+    assert.equal(crmSessionStep(5), "ok")
+    assert.equal(crmSessionStep(CRM_RECHECK_SECONDS), "check")
+  })
+  test("deactivated in the CRM: the session ends at the next check", () => {
+    assert.equal(crmCheckOutcome(false, 61), "end")
+  })
+  test("still active: it carries on", () => {
+    assert.equal(crmCheckOutcome(true, 61), "keep")
+  })
+  test("CRM unreachable: a recently checked session carries on, then stops", () => {
+    assert.equal(crmCheckOutcome(null, 5 * 60), "keep")
+    assert.equal(crmCheckOutcome(null, CRM_GRACE_MINUTES * 60 + 1), "end")
+  })
+})
+
+describe("visitor page cache: what may be served from cache", async () => {
+  const { pageCacheKey } = await import("../page-cache.ts")
+  const req = (url: string, headers: Record<string, string> = {}, method = "GET") => new Request(url, { method, headers })
+  test("a plain visitor page load is cached by address (ad-tracking parameters ignored)", () => {
+    assert.equal(pageCacheKey(req("https://site.example/about")), "https://site.example/about")
+    assert.equal(pageCacheKey(req("https://site.example/studyabroad?utm_source=google&gclid=x")), "https://site.example/studyabroad")
+  })
+  test("staff, previews, checks, editor and APIs always render", () => {
+    assert.equal(pageCacheKey(req("https://site.example/about", { cookie: "a=1; ve_session=abcdefghijklmnopqrstuvwxyz" })), null)
+    assert.equal(pageCacheKey(req("https://site.example/about?ve=edit")), null)
+    for (const p of ["/edit", "/edit/api/docs", "/api/enquiries", "/media/dm/x.png", "/_next/image"]) assert.equal(pageCacheKey(req(`https://site.example${p}`)), null, p)
+    assert.equal(pageCacheKey(req("https://site.example/about", {}, "POST")), null)
+  })
+  test("client-side navigations (RSC requests) always render", () => {
+    assert.equal(pageCacheKey(req("https://site.example/about", { rsc: "1" })), null)
+    assert.equal(pageCacheKey(req("https://site.example/about", { "x-vinext-rsc-render-mode": "x" })), null)
+  })
+})
