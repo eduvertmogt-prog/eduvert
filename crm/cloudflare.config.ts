@@ -35,6 +35,9 @@ export default defineConfig({
       RESEND_API_KEY: bindings.secret(),
       EMAIL_FROM: bindings.secret(),
       EMAIL_REPLY_TO: bindings.secret(),
+      // Website editors sign in with their CRM account: each website's address and shared secret, as JSON
+      // ({"dm":{"origin":"https://…","secret":"…"},"sa":{…}}). The same secret is that website's CRM_SSO_SECRET.
+      CMS_SITES: bindings.secret(),
     },
   }),
 });

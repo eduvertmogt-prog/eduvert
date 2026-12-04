@@ -18,7 +18,11 @@ export async function proxy(request: NextRequest) {
   }
   if (isPublicAuth || isInvite) return NextResponse.next();
   // A quick presence check only: every CRM page loads the session and the profile from the database before showing anything.
-  if (!getSessionCookie(request, { cookiePrefix: "eduvert" })) return NextResponse.redirect(new URL("/admin/login", request.url));
+  if (!getSessionCookie(request, { cookiePrefix: "eduvert" })) {
+    // Signing in to a website editor: come back to that step after signing in to the CRM.
+    if (pathname === "/admin/cms-sign-in") return NextResponse.redirect(new URL(`/admin/login?next=${encodeURIComponent(pathname + request.nextUrl.search)}`, request.url));
+    return NextResponse.redirect(new URL("/admin/login", request.url));
+  }
   return NextResponse.next();
 }
 

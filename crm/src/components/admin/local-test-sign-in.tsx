@@ -9,7 +9,7 @@ export type TestIdentity = { email: string; name: string; role: string; teams: s
  * LOCAL DEVELOPMENT ONLY: rendered by the login page when localTestAuthEnabled() holds. Signs in as a seeded, fictional
  * CRM member through the guarded /api/auth/local-test/sign-in route. Never shown or reachable in a deployed environment.
  */
-export function LocalTestSignIn({ identities }: { identities: TestIdentity[] }) {
+export function LocalTestSignIn({ identities, next }: { identities: TestIdentity[]; next?: string }) {
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
 
@@ -23,8 +23,7 @@ export function LocalTestSignIn({ identities }: { identities: TestIdentity[] }) 
     });
     if (response.ok) {
       // A full load, so the server renders with the new session cookie (as after a normal sign-in).
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
-      window.location.assign("/admin");
+      window.location.assign(next ?? "/admin");
       return;
     }
     setPending("");

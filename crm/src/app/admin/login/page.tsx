@@ -9,8 +9,9 @@ import { currentProfile, sessionUser } from "@/lib/crm/auth";
 import { LocalTestSignIn } from "@/components/admin/local-test-sign-in";
 import { localTestIdentities } from "@/lib/auth/local-identities";
 import { localTestAuthEnabled } from "@/lib/db/local";
+import { safeNext } from "@/lib/cms/sso";
 
-type Params = Promise<{ denied?: string; cleared?: string }>;
+type Params = Promise<{ denied?: string; cleared?: string; next?: string }>;
 
 export default function LoginPage({ searchParams }: { searchParams: Params }) {
   return (
@@ -50,8 +51,10 @@ async function LoginScreen({ searchParams }: { searchParams: Params }) {
       </LoginFrame>
     );
   }
+  // Signing in to a website editor returns to that step afterwards (only that path is accepted).
+  const next = safeNext(params.next);
   const profile = await currentProfile();
-  if (profile) redirect("/admin");
+  if (profile) redirect(next ?? "/admin");
   const signedIn = Boolean(await sessionUser());
   if (signedIn && params.cleared !== "1") redirect("/admin/logout");
   // ?denied=1: a session was refused (for example a deactivated account), so say so once.
@@ -59,8 +62,8 @@ async function LoginScreen({ searchParams }: { searchParams: Params }) {
   const identities = localTestAuthEnabled() ? await localTestIdentities() : [];
   return (
     <LoginFrame>
-      <SignInForm notice={notice} />
-      {identities.length ? <LocalTestSignIn identities={identities} /> : null}
+      <SignInForm notice={notice} next={next ?? undefined} />
+      {identities.length ? <LocalTestSignIn identities={identities} next={next ?? undefined} /> : null}
     </LoginFrame>
   );
 }
