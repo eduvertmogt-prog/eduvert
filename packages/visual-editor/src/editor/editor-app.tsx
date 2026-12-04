@@ -118,7 +118,8 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
 function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
-  const [crm, setCrm] = useState<{ enabled: boolean; label: string } | null>(null)
+  // undefined until the sign-in options are known, so the local form doesn't open and then snap shut.
+  const [crm, setCrm] = useState<{ enabled: boolean; label: string } | null | undefined>(undefined)
   useEffect(() => {
     api<{ enabled: boolean; label: string }>("/edit/api/sso").then(setCrm, () => setCrm(null))
     const params = new URLSearchParams(window.location.search)
@@ -156,6 +157,8 @@ function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
             {error}
           </p>
         ) : null}
+        {crm === undefined ? <p className="vex-muted">Loading sign-in options…</p> : null}
+        {crm === undefined ? null : (
         <details className="vex-local" open={!crm?.enabled}>
           <summary>{crm?.enabled ? "Other sign-in (local test accounts)" : "Sign in"}</summary>
           <form onSubmit={submit}>
@@ -172,6 +175,7 @@ function SignIn({ onSignedIn }: { onSignedIn(staff: Staff): void }) {
             </button>
           </form>
         </details>
+        )}
       </div>
     </main>
   )
@@ -232,6 +236,7 @@ async function checkVisitorView(state: PageState): Promise<string> {
 function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const canPublish = staff.caps.includes("publish")
   const [docs, setDocs] = useState<DocSummary[]>([])
+  const [docsLoaded, setDocsLoaded] = useState(false)
   const [docKey, setDocKey] = useState<string | null>(null)
   const [state, setState] = useState<PageState | null>(null)
   const [doc, setDoc] = useState<PageDoc>(emptyDoc())
@@ -286,6 +291,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const loadDocs = useCallback(async () => {
     const list = (await api<{ docs: DocSummary[] }>("/edit/api/docs")).docs
     setDocs(list)
+    setDocsLoaded(true)
     return list
   }, [])
 
@@ -804,7 +810,7 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
           <span className="vex-logo" title={SITE.name}>
             {SITE.key.toUpperCase()}
           </span>
-          <PagePicker docs={docs} current={docKey} onPick={(key) => (!dirty || window.confirm("Leave without saving?")) && setDocKey(key)} />
+          <PagePicker docs={docs} loading={!docsLoaded} current={docKey} onPick={(key) => (!dirty || window.confirm("Leave without saving?")) && setDocKey(key)} />
           {staff.caps.includes("pages") ? (
             <button type="button" className="vex-btn ghost" onClick={() => setNewPage(true)}>
               + New page

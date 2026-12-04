@@ -40,7 +40,7 @@ function search(docs: PickerDoc[], q: string): PickerDoc[] {
 
 const POSTS_PREVIEW = 6
 
-export function PagePicker({ docs, current, onPick }: { docs: PickerDoc[]; current: string | null; onPick(key: string): void }) {
+export function PagePicker({ docs, current, onPick, loading = false }: { docs: PickerDoc[]; current: string | null; onPick(key: string): void; loading?: boolean }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState("")
   const [scope, setScope] = useState<Scope>("all")
@@ -105,7 +105,7 @@ export function PagePicker({ docs, current, onPick }: { docs: PickerDoc[]; curre
             ref={input}
             className="vex-text"
             type="search"
-            placeholder={`Search ${counts.all} pages and posts by title or address…`}
+            placeholder={loading ? "Loading pages and posts…" : `Search ${counts.all} pages and posts by title or address…`}
             value={q}
             aria-label="Search pages and posts"
             aria-controls="vex-picker-list"
@@ -128,11 +128,12 @@ export function PagePicker({ docs, current, onPick }: { docs: PickerDoc[]; curre
           <div className="vex-picker-scopes" role="tablist" aria-label="Show">
             {(["all", "pages", "posts"] as const).map((s) => (
               <button key={s} type="button" role="tab" aria-selected={scope === s} className={scope === s ? "on" : ""} onClick={() => setScope(s)}>
-                {s === "all" ? "Everything" : s === "pages" ? "Pages" : "Blog posts"} <em>{counts[s]}</em>
+                {s === "all" ? "Everything" : s === "pages" ? "Pages" : "Blog posts"} <em>{loading ? "…" : counts[s]}</em>
               </button>
             ))}
           </div>
-          <div className="vex-picker-list" id="vex-picker-list" role="listbox" aria-label="Pages and posts" ref={list}>
+          <div className="vex-picker-list" id="vex-picker-list" role="listbox" aria-label="Pages and posts" aria-busy={loading} ref={list}>
+            {loading ? <p className="vex-muted vex-pad">Loading pages and posts…</p> : null}
             {groups.map((g) => (
               <div key={g.name} role="group" aria-label={g.name}>
                 <p className="vex-picker-group">{g.name}</p>
@@ -167,7 +168,7 @@ export function PagePicker({ docs, current, onPick }: { docs: PickerDoc[]; curre
                 ) : null}
               </div>
             ))}
-            {!flat.length ? <p className="vex-muted vex-pad">Nothing matches “{q}”. Try fewer words, or part of the address.</p> : null}
+            {!flat.length && !loading ? <p className="vex-muted vex-pad">Nothing matches “{q}”. Try fewer words, or part of the address.</p> : null}
           </div>
         </div>
       ) : null}
