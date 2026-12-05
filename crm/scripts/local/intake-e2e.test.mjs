@@ -41,6 +41,9 @@ async function startCrm() {
     for (let i = 0; i < 80 && !(await crmUp()); i += 1) await new Promise((r) => setTimeout(r, 500));
   }
   assert.ok(await crmUp(), "CRM started");
+  // A fresh dev server compiles each route on its first request; do that now, so a site's send does not time out on it.
+  await fetch(`${CRM}/api/intake/v1/submissions`, { method: "POST", body: "{}" }).catch(() => null);
+  await fetch(`${CRM}/api/intake/v1/queue-status`, { method: "POST", body: "{}" }).catch(() => null);
 }
 
 const drain = (site) =>
@@ -90,6 +93,15 @@ const crmSubmissions = async (submissionId) =>
     [submissionId],
   )).rows;
 const due = (client) => client.query(`update crm_outbox set next_attempt_at = now() where status = 'pending'`); // "time passes"
+/** The sites answer the visitor first and send to the CRM straight after (decision D40): wait for that send. */
+async function sent(client, submissionId) {
+  for (let i = 0; i < 40; i += 1) {
+    const row = await outbox(client, submissionId);
+    if (row && row.status !== "pending") return row;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return outbox(client, submissionId);
+}
 
 describe("website → CRM intake, end to end", () => {
   before(async () => {
@@ -105,7 +117,7 @@ describe("website → CRM intake, end to end", () => {
     const sa = saEnquiry();
     const saReply = await postSa(sa);
     assert.equal(saReply.status, 201);
-    assert.equal((await outbox(saDb, sa.submissionId)).status, "sent");
+    assert.equal((await sent(saDb, sa.submissionId)).status, "sent");
     assert.deepEqual(await crmSubmissions(sa.submissionId), [{
       site: "sa", form_id: "booking-dialog", intent: "counselling", page_url: "/study-in-canada?utm_source=google", referrer: "https://www.google.com/",
       utm_source: "google", utm_medium: "cpc", utm_campaign: `${RUN}-camp`, gclid: `gclid-${RUN}`, fbclid: `fbclid-${RUN}`, program: "study-in-canada", team_id: "sa",
@@ -114,7 +126,7 @@ describe("website → CRM intake, end to end", () => {
     const dm = dmEnquiry();
     const dmReply = await postDm(dm);
     assert.equal((await dmReply.json()).ok, true);
-    assert.equal((await outbox(dmDb, dm.submissionId)).status, "sent");
+    assert.equal((await sent(dmDb, dm.submissionId)).status, "sent");
     assert.deepEqual(await crmSubmissions(dm.submissionId), [{
       site: "dm", form_id: "demo-dialog", intent: "course_enquiry", page_url: "/seo-course-in-navi-mumbai?utm_source=google", referrer: "https://www.google.com/",
       utm_source: "google", utm_medium: "cpc", utm_campaign: `${RUN}-camp`, gclid: `gclid-${RUN}`, fbclid: `fbclid-${RUN}`, program: "seo-course-in-navi-mumbai", team_id: "dm",
@@ -151,11 +163,12 @@ describe("website → CRM intake, end to end", () => {
     assert.equal((await postSa(sa)).status, 201, "the visitor is told it was received");
     assert.equal((await postDm(dm).then((r) => r.json())).ok, true);
     for (const [client, id] of [[saDb, sa.submissionId], [dmDb, dm.submissionId]]) {
-      const row = await outbox(client, id);
+      const row = await sent(client, id);
       assert.deepEqual([row.status, row.attempts, row.last_status, row.last_error, row.waiting], ["pending", 1, null, "network", true]);
     }
     // A scheduled drain before the backoff has passed does not hammer the CRM.
-    assert.equal((await drain("sa")).retried, 0);
+    await drain("sa");
+    assert.equal((await outbox(saDb, sa.submissionId)).attempts, 1, "not retried before its backoff has passed");
     // Time passes; the CRM is still down: a second failed attempt, a longer wait.
     await due(saDb);
     await drain("sa");
@@ -177,6 +190,7 @@ describe("website → CRM intake, end to end", () => {
   test("lost reply: the CRM saved it but the site never heard back; sending again is recognised, not duplicated", async () => {
     const sa = saEnquiry();
     await postSa(sa);
+    await sent(saDb, sa.submissionId);
     assert.equal((await crmSubmissions(sa.submissionId)).length, 1);
     await saDb.query(`update crm_outbox set status = 'pending', next_attempt_at = now() where submission_id = $1`, [sa.submissionId]);
     await drain("sa");
@@ -190,6 +204,8 @@ describe("website → CRM intake, end to end", () => {
     const dm = dmEnquiry();
     await postSa(sa);
     await postDm(dm);
+    await sent(saDb, sa.submissionId);
+    await sent(dmDb, dm.submissionId);
     const visible = async (email, submissionId) =>
       (await crmDb.query(
         `select crm_access_level(v.id, v.team_full, v.team_summary, v.pool, l.assigned_to, l.status, v.teams, l.team_id) as access
@@ -207,16 +223,34 @@ describe("website → CRM intake, end to end", () => {
     const sa = saEnquiry({ mobile: "12345" });
     const reply = await postSa(sa);
     assert.equal(reply.status, 400);
-    assert.deepEqual(await reply.json(), { error: "Enter a 10-digit Indian mobile number, or an international number starting with + and the country code.", field: "mobile" });
+    assert.deepEqual(await reply.json(), { error: "Enter a 10-digit Indian mobile number starting with 6, 7, 8 or 9.", field: "mobile" });
     assert.equal(await outbox(saDb, sa.submissionId), undefined);
+    // One phone rule on both sites (Q20): numbers abroad are refused before anything is saved.
+    for (const number of ["+44 20 7946 0958", "+1 416 555 0100", "5876543210"]) {
+      assert.equal((await postSa(saEnquiry({ mobile: number }))).status, 400, `SA ${number}`);
+      assert.equal((await postDm(dmEnquiry({ phone: number }))).status, 400, `DM ${number}`);
+    }
+  });
+
+  test("phone only: each site accepts a mobile number alone, and the CRM files it as an Incomplete case (F18)", async () => {
+    const sa = saEnquiry({ name: "", email: "" });
+    assert.equal((await postSa(sa)).status, 201);
+    const dm = dmEnquiry({ fullName: "", email: "" });
+    assert.equal((await postDm(dm).then((r) => r.json())).ok, true);
+    for (const [client, id] of [[saDb, sa.submissionId], [dmDb, dm.submissionId]]) {
+      assert.equal((await sent(client, id)).status, "sent");
+      const [row] = (await crmDb.query(`select l.incomplete, l.full_name from submissions s join leads l on l.id = s.lead_id where s.source_submission_id = $1`, [id])).rows;
+      assert.deepEqual(row, { incomplete: true, full_name: null });
+    }
+    assert.equal((await postSa(saEnquiry({ mobile: "" }))).status, 400, "no phone: nothing is saved");
   });
 
   test("refused by the CRM: held for correction (not retried, not lost), then filed by the manager under the same submission ID", async () => {
-    // The DM site accepts any 10 digits; the CRM wants an Indian mobile, so it holds this one for a person.
-    const dm = dmEnquiry({ phone: "1234567890" });
+    // A course the CRM doesn't list yet: the CRM holds it for a person (and a Founder to add the course).
+    const dm = dmEnquiry({ courseSlug: `not-listed-${RUN.toLowerCase()}`, courseLabel: "Not listed" });
     assert.equal((await postDm(dm).then((r) => r.json())).ok, true);
-    const row = await outbox(dmDb, dm.submissionId);
-    assert.deepEqual([row.status, row.last_status, row.crm_outcome], ["sent", 202, "held:contact.phone"]);
+    const row = await sent(dmDb, dm.submissionId);
+    assert.deepEqual([row.status, row.last_status, row.crm_outcome], ["sent", 202, "held:program unknown"]);
     const [held] = (await crmDb.query(`select id, status, team_id, raw->'attribution'->>'utm_campaign' as campaign from intake_held where submission_id = $1`, [dm.submissionId])).rows;
     assert.deepEqual([held.status, held.team_id, held.campaign], ["open", "dm", `${RUN}-camp`]);
     // Another team's manager cannot touch it; the DM manager files it with a corrected number.
@@ -239,47 +273,8 @@ describe("website → CRM intake, end to end", () => {
     assert.deepEqual(rows.map((r) => [r.site, r.fresh]), [["dm", true], ["sa", true]]);
   });
 
-  test("schedule: live classes and the intake banner come from the CRM; a booking past capacity is kept and flagged", async () => {
-    const founder = (await crmDb.query(`select id from profiles where email = 'founder@eduvert.test'`)).rows[0].id;
-    const startsAt = new Date(Date.now() + (3 + (Date.now() % 50)) * 86400000);
-    startsAt.setUTCMinutes(0, 0, 0);
-    const [session] = (await crmDb.query(`select o_session from crm_save_live_class($1::uuid, 'dm', $2::timestamptz, 'online', 1)`, [founder, startsAt.toISOString()])).rows;
-    const [batch] = (await crmDb.query(
-      `select o_batch from crm_save_batch($1::uuid, null, 'dm', 'digital-marketing', $2, current_date + 20, null, current_date + 15, 'classroom', 12, true, 0)`,
-      [founder, `${RUN} batch`],
-    )).rows;
-    assert.ok(session.o_session && batch.o_batch);
-    // The site caches the schedule for a minute; wait it out so the new session and batch are visible.
-    let listed = [];
-    for (let i = 0; i < 20 && !listed.some((s) => s.id === session.o_session); i += 1) {
-      listed = (await fetch(`${DM}/api/live-classes`).then((r) => r.json())).sessions ?? [];
-      if (!listed.some((s) => s.id === session.o_session)) await new Promise((r) => setTimeout(r, 5000));
-    }
-    assert.ok(listed.some((s) => s.id === session.o_session), "the DM site lists the CRM's live class");
-    const banner = (await fetch(`${DM}/api/intake`).then((r) => r.json())).intake;
-    assert.ok(banner && banner.seatsRemaining > 0, "the banner shows counted seats from a real batch");
-
-    const first = dmEnquiry({ intent: "free_demo", source: "contact-live-class", liveClassSessionId: session.o_session, courseSlug: undefined, courseLabel: undefined });
-    const second = dmEnquiry({ intent: "free_demo", source: "contact-live-class", liveClassSessionId: session.o_session, courseSlug: undefined, courseLabel: undefined });
-    assert.equal((await postDm(first).then((r) => r.json())).ok, true);
-    const secondReply = await postDm(second);
-    // Either the site already knows the session is full (409, nothing saved) or the CRM keeps the booking and flags it.
-    if (secondReply.status === 409) {
-      assert.equal(await outbox(dmDb, second.submissionId), undefined);
-    } else {
-      const [state] = (await crmDb.query(
-        `select k.state, l.needs_review from live_class_bookings k join submissions s on s.lead_id = k.lead_id join leads l on l.id = k.lead_id where s.source_submission_id = $1`,
-        [second.submissionId],
-      )).rows;
-      assert.deepEqual([state.state, state.needs_review], ["over_capacity", true]);
-    }
-    const [ok] = (await crmDb.query(`select k.state from live_class_bookings k join submissions s on s.lead_id = k.lead_id where s.source_submission_id = $1`, [first.submissionId])).rows;
-    assert.equal(ok.state, "booked");
-  });
-
-  test("schedule endpoint carries no personal data", async () => {
-    const text = await fetch(`${CRM}/api/public/v1/schedule/dm`).then((r) => r.text());
-    assert.ok(!text.includes("@") && !text.includes(RUN + " DM Visitor"), "no emails or names");
-    assert.equal((await fetch(`${CRM}/api/public/v1/schedule/xx`)).status, 404);
+  test("nothing from the CRM is published: the schedule and live-class endpoints are gone (Q33-Q36)", async () => {
+    assert.equal((await fetch(`${CRM}/api/public/v1/schedule/dm`)).status, 404);
+    assert.equal((await fetch(`${DM}/api/live-classes`)).status, 404);
   });
 });

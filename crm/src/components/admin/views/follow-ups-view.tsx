@@ -8,12 +8,13 @@ import type { FollowUpRow, followUpBoard } from "@/lib/crm/data";
 import { ago, dueSentence, dueShort } from "@/lib/crm/present";
 import { canEditLead, type PermissionHolder } from "@/lib/crm/rules";
 import { buildFromQuery } from "@/lib/crm/source";
+import { TEAM_SHORT } from "@/lib/crm/labels";
 
 export type Board = Awaited<ReturnType<typeof followUpBoard>>;
 
 type BoardViewer = Pick<PermissionHolder, "id" | "permissions">;
 
-function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean, stages: Board["stages"] = {}): FollowItem {
+function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean, stages: Board["stages"] = {}, showTeam = false): FollowItem {
   return {
     id: row.id,
     version: row.version,
@@ -23,9 +24,10 @@ function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean,
     leadId: row.lead_id,
     leadVersion: row.lead_version,
     name: row.full_name,
-    programme: row.programme,
+    // In the combined workspace each follow-up names its team (decision Q01).
+    programme: showTeam ? [TEAM_SHORT[row.team_id], row.programme].filter(Boolean).join(" · ") : row.programme,
     note: row.note,
-    owner: row.assignee_name ?? "Unassigned",
+    owner: row.assignee_name ?? "Unclaimed queue",
     status: row.lead_status,
     stageLabel: row.stage_label,
     stageKey: row.stage_key,
@@ -41,7 +43,7 @@ function toItem(row: FollowUpRow, now: Date, viewer: BoardViewer, mine: boolean,
  * Overdue, Later today, Upcoming, then Completed (collapsed). A section with nothing in it is not drawn at all, and a
  * heading takes its urgency colour only because it has something in it.
  */
-export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean; viewer: BoardViewer }) {
+export function BoardView({ board, mine, viewer, showTeam = false }: { board: Board; mine: boolean; viewer: BoardViewer; showTeam?: boolean }) {
   const now = new Date(board.now);
   const fromQuery = buildFromQuery("followups", { scope: mine ? "mine" : "all" });
   const pendingTotal = board.overdue.length + board.today.length + board.upcomingTotal;
@@ -81,7 +83,7 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
           <SectionLabel tone="danger" count={board.overdue.length}>
             Overdue
           </SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.overdue.map((row) => toItem(row, now, viewer, mine, board.stages))} />
+          <FollowUpList fromQuery={fromQuery} items={board.overdue.map((row) => toItem(row, now, viewer, mine, board.stages, showTeam))} />
         </section>
       ) : null}
       {board.today.length > 0 ? (
@@ -89,13 +91,13 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
           <SectionLabel tone="warn" count={board.today.length}>
             Later today
           </SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.today.map((row) => toItem(row, now, viewer, mine, board.stages))} />
+          <FollowUpList fromQuery={fromQuery} items={board.today.map((row) => toItem(row, now, viewer, mine, board.stages, showTeam))} />
         </section>
       ) : null}
       {board.upcoming.length > 0 ? (
         <section aria-label="Upcoming">
           <SectionLabel count={board.upcomingTotal}>Upcoming</SectionLabel>
-          <FollowUpList fromQuery={fromQuery} items={board.upcoming.map((row) => toItem(row, now, viewer, mine, board.stages))} />
+          <FollowUpList fromQuery={fromQuery} items={board.upcoming.map((row) => toItem(row, now, viewer, mine, board.stages, showTeam))} />
           {board.upcomingTotal > board.upcoming.length ? (
             <p className="px-4 py-2 text-[13px] leading-[18px] text-ink-3 lg:px-0">Showing the next {board.upcoming.length}. Later ones appear as their dates get closer.</p>
           ) : null}
@@ -118,7 +120,7 @@ export function BoardView({ board, mine, viewer }: { board: Board; mine: boolean
                     <span className="block truncate text-[15px] leading-[22px] text-ink-2 lg:text-[14px] lg:leading-5">{row.full_name}</span>
                     <span className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-ink-3">
                       <StageTag status={row.lead_status} />
-                      <span className="truncate">{[row.assignee_name ?? "Unassigned", row.note].filter(Boolean).join(" · ")}</span>
+                      <span className="truncate">{[row.assignee_name ?? "Unclaimed queue", row.note].filter(Boolean).join(" · ")}</span>
                     </span>
                   </span>
                   <span className="t-meta shrink-0 text-ink-3">Done {ago(row.completed_at, now)}</span>

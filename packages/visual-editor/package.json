@@ -1,0 +1,7 @@
+{
+  "name": "@eduvert/visual-editor",
+  "version": "0.3.0",
+  "private": true,
+  "description": "The visual editor (CMS) shared by the EduVert websites. Copied into each site's ve/core by sync.mjs.",
+  "type": "module"
+}

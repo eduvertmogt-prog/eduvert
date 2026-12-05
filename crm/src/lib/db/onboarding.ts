@@ -23,12 +23,13 @@ export async function saveTourRecord(profileId: string, status: "completed" | "d
   );
 }
 
-export async function associateCapacity(): Promise<number> {
-  const rows = await query<{ cap: number }>(`select associate_capacity as cap from crm_settings where id = 1`);
-  return Number(rows[0]?.cap ?? 20);
+/** The CRM-wide default case limit per team for Counsellors; null = no limit. */
+export async function associateCapacity(): Promise<number | null> {
+  const rows = await query<{ cap: number | null }>(`select associate_capacity as cap from crm_settings where id = 1`);
+  return rows[0]?.cap == null ? null : Number(rows[0].cap);
 }
 
-/** Saves the person's workspace; "forbidden" for a team they are not in. */
+/** Saves the person's workspace (a team, or "all"); "forbidden" for one they cannot use. */
 export async function setWorkspaceRecord(userId: string, team: string): Promise<"saved" | "forbidden"> {
   const rows = await query<{ outcome: "saved" | "forbidden" }>(`select crm_set_workspace($1::uuid, $2) as outcome`, [userId, team]);
   return rows[0]?.outcome ?? "forbidden";

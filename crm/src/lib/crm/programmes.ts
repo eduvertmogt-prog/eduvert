@@ -1,30 +1,16 @@
 /**
- * What each team's enquiries are about, with the same identifiers the websites send (the page path), so an enquiry
- * entered by hand and one from the website file under the same programme and match the same open case.
+ * What each team's enquiries are about. The list itself is the CRM's catalogue (table crm_programmes, decision F07): it
+ * uses the same identifiers the websites send (the page path), so an enquiry entered by hand and one from the website file
+ * under the same programme. A website enquiry about a course or destination the catalogue does not have is held in Needs
+ * correction until a Founder adds it. Founders add and retire entries in Settings.
  */
-export type Programme = { kind: "course" | "destination"; slug: string; label: string };
+export type Programme = { kind: "course" | "destination"; slug: string; label: string; active: boolean };
 
-export const PROGRAMMES: Record<"dm" | "sa", Programme[]> = {
-  dm: [
-    { kind: "course", slug: "digital-marketing", label: "Professional Digital Marketing Program" },
-    { kind: "course", slug: "seo-course-in-navi-mumbai", label: "Advanced SEO, AEO & GEO" },
-    { kind: "course", slug: "sem-course", label: "SEM & Performance Marketing" },
-    { kind: "course", slug: "smm-course", label: "Social Media Marketing" },
-    { kind: "course", slug: "data-analytics-python", label: "Data Analytics with Python" },
-  ],
-  sa: [
-    { kind: "destination", slug: "study-in-united-kingdom", label: "United Kingdom" },
-    { kind: "destination", slug: "study-in-usa", label: "United States" },
-    { kind: "destination", slug: "study-in-canada", label: "Canada" },
-    { kind: "destination", slug: "study-in-australia", label: "Australia" },
-    { kind: "destination", slug: "study-in-ireland", label: "Ireland" },
-    { kind: "destination", slug: "study-in-france", label: "France" },
-    { kind: "destination", slug: "study-in-new-zealand", label: "New Zealand" },
-  ],
-};
+/** Every team's catalogue, keyed by team. */
+export type Catalogue = Record<string, Programme[]>;
 
-export function programmeFor(team: string, slug: string): Programme | null {
-  return (PROGRAMMES[team as "dm" | "sa"] ?? []).find((item) => item.slug === slug) ?? null;
+export function programmeIn(catalogue: Catalogue, team: string, slug: string): Programme | null {
+  return (catalogue[team] ?? []).find((item) => item.slug === slug && item.active) ?? null;
 }
 
 /** How an enquiry reached EduVert when staff enter it (the websites are "website"). */

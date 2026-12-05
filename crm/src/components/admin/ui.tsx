@@ -1,8 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { Flame, Snowflake, Sun, CircleDashed, UserRound, type LucideIcon } from "lucide-react";
+import { UserRound, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/admin/button";
-import { Stage, StageGlyph } from "@/components/admin/stage";
+import { StageGlyph } from "@/components/admin/stage";
 import { statusLabel } from "@/lib/crm/labels";
 import type { Tone } from "@/lib/crm/present";
 
@@ -84,9 +84,25 @@ export function StageTag({ status, label, className = "" }: { status: string; la
   );
 }
 
-/** EduVert: a case whose contact details clash with another contact's. A person decides; nothing was merged. */
-export function ReviewTag({ className = "" }: { className?: string }) {
-  return <span className={`inline-flex h-[22px] shrink-0 items-center rounded-sm bg-warn-soft px-1.5 text-[12px] leading-4 font-medium whitespace-nowrap text-warn lg:h-5 ${className}`}>Needs review</span>;
+/**
+ * EduVert: the case's details match another contact or case (decision Q18). A label only: nothing was merged and nobody has
+ * to decide anything.
+ */
+export function DuplicateTag({ className = "" }: { className?: string }) {
+  return (
+    <span title="Details match another contact or case. Nothing was merged." className={`inline-flex h-[22px] shrink-0 items-center rounded-sm bg-warn-soft px-1.5 text-[12px] leading-4 font-medium whitespace-nowrap text-warn lg:h-5 ${className}`}>
+      Likely Duplicate
+    </span>
+  );
+}
+
+/** EduVert: saved with a phone number but without the name or email; its owner completes it (decision F18). */
+export function IncompleteTag({ className = "" }: { className?: string }) {
+  return (
+    <span title="Saved with a phone number only. The owner adds the name and email." className={`inline-flex h-[22px] shrink-0 items-center rounded-sm border border-line-strong px-1.5 text-[12px] leading-4 font-medium whitespace-nowrap text-ink-2 lg:h-5 ${className}`}>
+      Incomplete
+    </span>
+  );
 }
 
 /** EduVert: which team a case belongs to. Shown only to people who work across teams. */
@@ -95,34 +111,9 @@ export function TeamTag({ team, className = "" }: { team: string; className?: st
   return <span className={`inline-flex h-[22px] shrink-0 items-center rounded-sm border border-line-strong px-1.5 text-[12px] leading-4 font-medium whitespace-nowrap text-ink-2 lg:h-5 ${className}`}>{name}</span>;
 }
 
-/** Same shape as a stage tag, neutral ("Form incomplete"). */
+/** Same shape as a stage tag, neutral. */
 export function NeutralTag({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <span className={`inline-flex h-[22px] shrink-0 items-center rounded-sm bg-pressed px-1.5 text-[12px] leading-4 font-medium whitespace-nowrap text-ink-2 lg:h-5 ${className}`}>{children}</span>;
-}
-
-const QUALITY_ICON: Record<string, LucideIcon> = { hot: Flame, warm: Sun, cold: Snowflake, unrated: CircleDashed };
-
-/** Quality as icon plus word: Hot in 600, Unrated grey. */
-export function QualityMark({ quality, className = "" }: { quality: string; className?: string }) {
-  const Icon = QUALITY_ICON[quality] ?? CircleDashed;
-  const tone = quality === "hot" ? "text-q-hot font-semibold" : quality === "warm" ? "text-q-warm font-medium" : quality === "cold" ? "text-q-cold font-medium" : "text-ink-3 font-medium";
-  const label = quality === "unrated" ? "Unrated" : quality.charAt(0).toUpperCase() + quality.slice(1);
-  return (
-    <span className={`inline-flex items-center gap-1 text-[13px] leading-[18px] ${tone} ${className}`}>
-      <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-      {label}
-    </span>
-  );
-}
-
-/** Small flat label (no tint). Kept for facts such as "Qualified". */
-export function Chip({ tone = "neutral", children, className = "" }: { tone?: Tone; children: ReactNode; className?: string }) {
-  const color = tone === "ok" ? "text-ok" : tone === "danger" ? "text-danger" : tone === "warn" ? "text-warn" : "text-ink-2";
-  return <span className={`inline-flex h-5 shrink-0 items-center rounded-sm border border-line-strong px-1.5 text-[12px] leading-none font-medium ${color} ${className}`}>{children}</span>;
-}
-
-export function StatusChip({ status }: { status: string }) {
-  return <Stage status={status} className="text-[12px] leading-4 font-medium" />;
 }
 
 /**
@@ -182,10 +173,6 @@ export function SectionLabel({ children, count, action, tone = "neutral", id }: 
 /** Flat list with a hairline under it. `inset` is for rows that draw their own inset hairline. */
 export function List({ children, className = "", inset = false }: { children: ReactNode; className?: string; inset?: boolean }) {
   return <ul className={`${inset ? "" : "divide-y divide-line"} border-b border-line ${className}`}>{children}</ul>;
-}
-
-export function Surface({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`border-b border-line ${className}`}>{children}</section>;
 }
 
 /**
@@ -277,10 +264,3 @@ export function SkeletonLines({ count = 4, first }: { count?: number; /** Height
   );
 }
 
-export function LoadingLine({ label }: { label: string }) {
-  return (
-    <p className="sr-only" role="status" aria-live="polite">
-      {label}
-    </p>
-  );
-}

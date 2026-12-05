@@ -12,9 +12,9 @@ export async function GET() {
   if (!crmConfigured()) return new Response("This service is unavailable right now.", { status: 503 });
   const profile = await currentProfile();
   if (!profile) return new Response("Sign in required.", { status: 401 });
-  if (!canExportLeads(profile)) return new Response("You can't export leads.", { status: 403 });
+  if (!canExportLeads(profile)) return new Response("You can't export cases.", { status: 403 });
 
-  // The database checks leads.export again and returns only leads this person may see, each at its access level.
+  // The database checks leads.export again and returns every case this person may see (no row limit), each at its access level.
   let rows: Awaited<ReturnType<typeof exportLeads>>;
   let stages: Map<string, string>;
   let fees: Awaited<ReturnType<typeof feeTotals>>;
@@ -27,45 +27,49 @@ export async function GET() {
   }
 
   const rupees = (paise: number | null | undefined) => (paise == null ? null : (paise / 100).toFixed(2));
-  const fee = (id: string) => {
-    const row = fees.get(id);
-    if (!row) return null;
-    return { agreed: rupees(row.agreed), received: rupees(row.received), balance: row.agreed == null ? null : rupees(row.agreed - row.received) };
-  };
-  const header = ["Name", "WhatsApp", "Team", "Programme or destination", "Intake", "Stage", "Needs review", "Phase", "Quality", "Assigned to", "Source", "UTM source", "UTM medium", "UTM campaign", "UTM content", "UTM term", "CTA", "Landing page", "Created", "Completed", "Last contacted", "Reached", "Qualified", "Agreed fee INR", "Received INR", "Balance INR", "Next follow-up", "Lost reason", "Reference"];
+  // Qualified counts only while it holds: a cleared qualification is not exported as qualified (decision Q12).
+  const header = [
+    "Reference", "Name", "Phone", "Team", "Course or destination", "Intake", "Stage", "Phase", "Incomplete", "Likely duplicate", "Assigned to", "Source",
+    "UTM source", "UTM medium", "UTM campaign", "UTM content", "UTM term", "CTA", "Landing page", "Received", "Last contacted", "Reached", "Qualified",
+    "Agreed fee INR", "Discounts INR", "Paid INR", "Refunds INR", "Balance INR", "Next follow-up", "Close reason",
+  ];
   const csv = toCsv([
     header,
-    ...rows.map((lead) => [
-      lead.full_name,
-      lead.whatsapp_number,
-      TEAM_NAMES[lead.team_id] ?? lead.team_id,
-      lead.program_label,
-      lead.intake,
-      stages.get(`${lead.team_id}:${lead.stage_key}`) ?? lead.stage_key,
-      lead.needs_review ? "yes" : "",
-      statusLabel(lead.status),
-      lead.lead_quality,
-      lead.assignee_name,
-      lead.source,
-      lead.utm_source,
-      lead.utm_medium,
-      lead.utm_campaign,
-      lead.utm_content,
-      lead.utm_term,
-      lead.cta_source,
-      lead.landing_page_url,
-      lead.created_at,
-      lead.completed_at,
-      lead.last_contacted_at,
-      lead.reached_at,
-      lead.first_qualified_at,
-      fee(lead.id)?.agreed,
-      fee(lead.id)?.received,
-      fee(lead.id)?.balance,
-      lead.next_follow_up_at,
-      lead.lost_reason,
-      lead.reference,
-    ]),
+    ...rows.map((lead) => {
+      const fee = fees.get(lead.id);
+      return [
+        lead.reference,
+        lead.full_name,
+        lead.whatsapp_number,
+        TEAM_NAMES[lead.team_id] ?? lead.team_id,
+        lead.program_label,
+        lead.intake,
+        stages.get(`${lead.team_id}:${lead.stage_key}`) ?? lead.stage_key,
+        statusLabel(lead.status),
+        lead.incomplete ? "yes" : "",
+        lead.likely_duplicate ? "yes" : "",
+        lead.assignee_name,
+        lead.source,
+        lead.utm_source,
+        lead.utm_medium,
+        lead.utm_campaign,
+        lead.utm_content,
+        lead.utm_term,
+        lead.cta_source,
+        lead.landing_page_url,
+        lead.created_at,
+        lead.last_contacted_at,
+        lead.reached_at,
+        lead.qualified_at,
+        rupees(fee?.agreed),
+        fee ? rupees(fee.discounts) : null,
+        fee ? rupees(fee.paid) : null,
+        fee ? rupees(fee.refunds) : null,
+        rupees(fee?.balance),
+        lead.next_follow_up_at,
+        lead.lost_reason,
+      ];
+    }),
   ]);
   return new Response(csv, {
     headers: {

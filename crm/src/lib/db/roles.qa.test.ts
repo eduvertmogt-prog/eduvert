@@ -70,10 +70,10 @@ function phone(): string {
 async function makeLead(name: string, owner: string | null, options: { status?: string; phone?: string } = {}): Promise<{ id: string; phone: string; reference: string }> {
   const number = options.phone ?? phone();
   const rows = await sql<{ id: string; reference: string }>(
-    `insert into leads (team_id, submission_id, reference, full_name, whatsapp_number, program_kind, program, program_label, intake,
-       form_status, completed_at, status, assigned_to, lost_reason)
-     values ('dm', gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $1, $2, 'course', 'seo-course', $3, 'Jan 2027',
-       'complete', now(), $4::lead_status, $5::uuid, 'secret reason text')
+    `insert into leads (team_id, submission_id, reference, full_name, whatsapp_number, program_kind, program, program_label, intake_month,
+       status, assigned_to, lost_reason)
+     values ('dm', gen_random_uuid(), upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)), $1, $2, 'course', 'seo-course', $3, '2027-01-01',
+       $4::lead_status, $5::uuid, 'Other: secret reason text')
      returning id::text, reference`,
     [`QA Sec ${RUN} ${name}`, number, "QA Course", options.status ?? "contacting", owner],
   );
@@ -147,13 +147,14 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
   test("default permission matrix: every role against every permission", async () => {
     const expected: Record<string, Record<string, boolean>> = {
       founder: Object.fromEntries(access.PERMISSIONS.map((p) => [p.key, true])),
+      // Managers work on their team's cases and manage their Counsellors by default (Q03, Q04).
       sales_manager: {
-        "teams.all": false, "pool.view": true, "leads.claim": true, "team.view_summary": true, "team.view_full": false, "team.edit": false, "team.assign": true,
-        "team.exceed_capacity": false, "reports.team": true, "insights.team": false, "leads.export": false, "admin.team": false,
+        "teams.all": false, "pool.view": true, "leads.claim": true, "team.view_summary": true, "team.view_full": true, "team.edit": true, "team.assign": true,
+        "team.exceed_capacity": false, "reports.team": true, "insights.team": false, "leads.export": false, "team.manage_counsellors": true, "admin.team": false,
       },
       sales_associate: {
         "teams.all": false, "pool.view": true, "leads.claim": true, "team.view_summary": false, "team.view_full": false, "team.edit": false, "team.assign": false,
-        "team.exceed_capacity": false, "reports.team": false, "insights.team": false, "leads.export": false, "admin.team": false,
+        "team.exceed_capacity": false, "reports.team": false, "insights.team": false, "leads.export": false, "team.manage_counsellors": false, "admin.team": false,
       },
     };
     const subjects: [string, string][] = [
@@ -187,27 +188,44 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
   });
 
   test("no override can open a protected boundary", async () => {
-    for (const key of ["team.view_summary", "team.view_full", "team.edit", "team.assign", "reports.team", "leads.export", "admin.team"]) {
+    for (const key of ["admin.team", "team.manage_counsellors", "teams.all"]) {
       assert.equal(await admin.setUserPermission(people.founderA, people.assocA, key as never, true), "locked", key);
     }
     assert.equal(await admin.setUserPermission(people.founderA, people.manager, "admin.team", true), "locked");
     assert.equal(await admin.setUserPermission(people.founderA, people.founderB, "leads.export", false), "locked", "Founders stay equal");
-    assert.equal(await admin.setRolePermission(people.founderA, "sales_associate", "team.view_full", true), "locked");
+    assert.equal(await admin.setRolePermission(people.founderA, "sales_associate", "admin.team", true), "locked");
     assert.equal(await admin.setRolePermission(people.founderA, "founder", "admin.team", false), "locked");
+  });
+
+  test("a Founder can give one Counsellor an extra permission, and take it away (D02)", async () => {
+    const extra = await freshAssociate("Extra");
+    assert.equal(await admin.setUserPermission(people.founderA, extra, "leads.export", true), "saved");
+    assert.equal(await perm(extra, "leads.export"), true);
+    assert.equal(await perm(people.assocA, "leads.export"), false, "only that person");
+    assert.equal(await admin.setUserPermission(people.founderA, extra, "leads.export", null), "saved");
+    assert.equal(await perm(extra, "leads.export"), false);
   });
 
   test("privilege escalation attempts are refused", async () => {
     assert.equal(await admin.setUserPermission(people.founderA, people.founderA, "leads.export", false), "self");
-    assert.equal(await admin.setUserPermission(people.manager, people.manager, "leads.export", true), "forbidden");
-    assert.equal(await admin.setUserPermission(people.manager, people.assocA, "leads.claim", false), "forbidden");
+    assert.equal(await admin.setUserPermission(people.manager, people.manager, "leads.export", true), "self");
+    // A Manager manages their own team's Counsellors, but can only grant what they hold, and never touches a Manager or Founder.
+    assert.equal(await admin.setUserPermission(people.manager, people.assocA, "leads.export", true), "forbidden", "the Manager doesn't hold export");
+    assert.equal(await admin.setUserPermission(people.manager, people.assocA, "leads.claim", false), "saved");
+    assert.equal(await admin.setUserPermission(people.manager, people.assocA, "leads.claim", null), "saved");
+    assert.equal(await admin.setUserPermission(people.manager, people.founderB, "leads.claim", false), "forbidden");
     assert.equal(await admin.setRolePermission(people.manager, "sales_manager", "team.view_full", true), "forbidden");
     assert.equal(await admin.setMemberRole(people.manager, people.manager, "founder"), "forbidden");
     assert.equal(await admin.setMemberRole(people.assocA, people.assocA, "founder"), "forbidden");
     assert.equal(await admin.setMemberRole(people.founderA, people.founderA, "sales_manager"), "self");
     assert.equal(await admin.setMemberActive(people.founderA, people.founderA, false), "self");
     assert.equal(await admin.setCapacity(people.manager, 99), "forbidden");
-    const invite = await admin.createInvitation({ actorId: people.manager, email: `x-${RUN}@roles-qa.example.com`, name: "Nope", role: "founder" });
+    const invite = await admin.createInvitation({ actorId: people.manager, email: `x-${RUN}@roles-qa.example.com`, name: "Nope", role: "founder", teams: ["dm"] });
     assert.equal(invite.outcome, "forbidden");
+    const manager = await admin.createInvitation({ actorId: people.manager, email: `y-${RUN}@roles-qa.example.com`, name: "Nope", role: "sales_manager", teams: ["dm"] });
+    assert.equal(manager.outcome, "forbidden", "a Manager invites Counsellors only");
+    const otherTeam = await admin.createInvitation({ actorId: people.manager, email: `z-${RUN}@roles-qa.example.com`, name: "Nope", role: "sales_associate", teams: ["sa"] });
+    assert.equal(otherTeam.outcome, "forbidden", "and only into the Manager's own teams");
   });
 
   test("role defaults can be changed by a Founder and apply to everyone in the role", async () => {
@@ -272,10 +290,10 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
     });
 
     test("associate: filters on hidden fields do not reveal pool rows or others' leads", async () => {
-      for (const extra of [{ quality: "unrated" }, { assigned: people.assocB }, { view: "due" }, { view: "no_next_step" }, { sort: "followup" }]) {
+      for (const extra of [{ assigned: people.assocB }, { view: "due" }, { view: "no_next_step" }, { sort: "followup" }]) {
         const result = await data.listLeads(data.normaliseLeadFilters(extra), people.assocA);
         for (const row of result.rows) {
-          assert.ok(row.access === "full" || (row.access === "pool" && !("quality" in extra) && !("assigned" in extra) && extra.view !== "due" && extra.view !== "no_next_step"), `filter ${json(extra)} returned ${row.access}`);
+          assert.ok(row.access === "full" || (row.access === "pool" && !("assigned" in extra) && extra.view !== "due" && extra.view !== "no_next_step"), `filter ${json(extra)} returned ${row.access}`);
           if (row.access === "full") assert.equal(row.assigned_to, people.assocA);
         }
       }
@@ -335,7 +353,9 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       await assert.rejects(() => data.exportLeads(people.assocA), /not permitted/i);
     });
 
-    test("manager: team leads are summary only (no phone, notes, follow-up notes or activity)", async () => {
+    test("a manager whose full view is switched off sees team cases as summary only (no phone, notes, follow-up notes or activity)", async () => {
+      // Managers see team cases in full by default (Q03); a Founder can turn that off for one Manager.
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", false);
       const result = await data.listLeads(filters(), people.manager);
       const rowB = result.rows.find((row) => row.id === mineB.id);
       assert.ok(rowB, "manager sees the team lead in the list");
@@ -352,13 +372,15 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       for (const secret of [mineB.phone, secretNoteB, secretFollowB, "secret other text", "50000-plus"]) assert.ok(!text.includes(secret), `manager saw ${secret}`);
       const phoneSearch = await data.listLeads(data.normaliseLeadFilters({ q: mineB.phone.slice(-7) }), people.manager);
       assert.ok(!phoneSearch.rows.some((row) => row.id === mineB.id), "phone search must not match summary rows");
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", null);
     });
 
-    test("manager with team.view_full override sees team leads in full; removing it takes effect at once", async () => {
-      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", true);
+    test("a manager sees team cases in full by default; switching it off takes effect at once", async () => {
       assert.equal((await data.getLead(mineB.id, people.manager)).lead?.whatsapp_number, mineB.phone);
-      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", null);
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", false);
       assert.equal((await data.getLead(mineB.id, people.manager)).lead?.whatsapp_number, null);
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", null);
+      assert.equal((await data.getLead(mineB.id, people.manager)).lead?.whatsapp_number, mineB.phone);
     });
 
     test("founders see every lead in full", async () => {
@@ -373,7 +395,8 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.ok(exported.some((row) => row.id === mineB.id && row.whatsapp_number === mineB.phone));
     });
 
-    test("an export by a manager granted export contains only summary fields for team leads", async () => {
+    test("an export by a manager granted export (full view off) contains only summary fields for team cases", async () => {
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", false);
       await admin.setUserPermission(people.founderA, people.manager, "leads.export", true);
       const exported = await data.exportLeads(people.manager);
       const row = exported.find((item) => item.id === mineB.id);
@@ -381,6 +404,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.equal(row.whatsapp_number ?? null, null);
       assert.ok(!json(exported).includes(mineB.phone));
       await admin.setUserPermission(people.founderA, people.manager, "leads.export", null);
+      await admin.setUserPermission(people.founderA, people.manager, "team.view_full", null);
     });
 
     test("a missing, inactive or uninvited viewer reads nothing", async () => {
@@ -398,8 +422,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       const before = await version(mineB.id);
       const actor = { id: people.assocA };
       const attempts: [string, () => Promise<unknown>][] = [
-        ["status", () => w.changeStatusRecord({ leadId: mineB.id, actor, status: "interested", note: "", dealValue: null, closedAt: null, lostReason: "", expectedVersion: before })],
-        ["quality", () => w.setQualityRecord({ leadId: mineB.id, quality: "hot", actor, expectedVersion: before })],
+        ["status", () => w.changeStatusRecord({ leadId: mineB.id, actor, status: "interested", note: "", closedAt: null, lostReason: "", expectedVersion: before })],
         ["note", () => w.addNoteRecord(mineB.id, "intrusion", actor)],
         ["call", () => w.logContactRecord({ leadId: mineB.id, actor, kind: "spoke_to_prospect", note: "", dueAt: null, followUpNote: "" })],
         ["follow-up", () => w.scheduleFollowUpRecord({ leadId: mineB.id, actor, assigneeId: null, dueAt: new Date(Date.now() + 86400000).toISOString(), note: "" })],
@@ -418,11 +441,25 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.equal(opened[0].n, 0, "Call/WhatsApp is not recorded on someone else's lead");
     });
 
-    test("manager without team.edit cannot change a team lead; Founder B can", async () => {
+    test("a Manager works on a Counsellor's case by default, recorded under their own name, and the owner stays (Q03)", async () => {
       const before = await version(mineB.id);
-      await assert.rejects(() => w.setQualityRecord({ leadId: mineB.id, quality: "hot", actor: { id: people.manager }, expectedVersion: before }), /can change this lead|Lead not found/);
-      const saved = await w.setQualityRecord({ leadId: mineB.id, quality: "warm", actor: { id: people.founderB }, expectedVersion: before });
+      const saved = await w.qualifyLeadRecord({ leadId: mineB.id, actor: { id: people.manager }, note: "", expectedVersion: before });
       assert.ok(saved.version);
+      assert.equal(await owner(mineB.id), people.assocB, "acting on a case never changes its owner");
+      const by = await sql<{ a: string }>(`select actor_user_id::text as a from lead_activities where lead_id = $1::uuid and activity_type = 'lead_qualified' order by created_at desc limit 1`, [mineB.id]);
+      assert.equal(by[0].a, people.manager);
+      await w.clearQualificationRecord({ leadId: mineB.id, actor: { id: people.founderB }, note: "", expectedVersion: saved.version as string });
+    });
+
+    test("nobody but a Founder works on or moves a Founder's case (Q04)", async () => {
+      const founderCase = await makeLead("Founder owned", people.founderA);
+      const before = await version(founderCase.id);
+      await assert.rejects(() => w.qualifyLeadRecord({ leadId: founderCase.id, actor: { id: people.manager }, note: "", expectedVersion: before }), /can change this|Lead not found/);
+      await assert.rejects(() => w.addNoteRecord(founderCase.id, "manager note", { id: people.manager }), /can change this|Lead not found/);
+      const moved = await own.assignLeadRecord({ leadId: founderCase.id, actorId: people.manager, targetId: people.assocA, reason: "workload", note: "", expectedVersion: before, requestId: null });
+      assert.equal(moved.outcome, "scope");
+      const saved = await w.qualifyLeadRecord({ leadId: founderCase.id, actor: { id: people.founderB }, note: "", expectedVersion: before });
+      assert.ok(saved.version, "another Founder can");
     });
   });
 
@@ -552,7 +589,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
 
       // The previous owner loses access on the very next request, including a stale tab saving with the old version.
       assert.equal((await data.getLead(lead.id, people.assocA)).lead, null);
-      await assert.rejects(() => w.setQualityRecord({ leadId: lead.id, quality: "hot", actor: { id: people.assocA }, expectedVersion: staleVersion }), /Lead not found|no longer own/);
+      await assert.rejects(() => w.qualifyLeadRecord({ leadId: lead.id, actor: { id: people.assocA }, note: "", expectedVersion: staleVersion }), /Lead not found|no longer own/);
       await assert.rejects(() => w.addNoteRecord(lead.id, "late note", { id: people.assocA }), /Lead not found|no longer own/);
       await assert.rejects(() => w.completeFollowUpRecord({ followUpId: fu, actor: { id: people.assocA }, expectedVersion: "2020-01-01 00:00:00+00" }), /no longer|not found|exist/i);
       // The new owner has exactly full access.
@@ -564,7 +601,7 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
     test("stale reassignment (version moved on) is refused", async () => {
       const lead = await makeLead("Stale", people.assocA);
       const old = await version(lead.id);
-      await w.setQualityRecord({ leadId: lead.id, quality: "hot", actor: { id: people.assocA }, expectedVersion: old });
+      await w.qualifyLeadRecord({ leadId: lead.id, actor: { id: people.assocA }, note: "", expectedVersion: old });
       const result = await own.assignLeadRecord({ leadId: lead.id, actorId: people.founderA, targetId: people.assocB, reason: "workload", note: "", expectedVersion: old, requestId: null });
       assert.equal(result.outcome, "conflict");
       assert.equal(await owner(lead.id), people.assocA);
@@ -581,16 +618,28 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.equal((await own.assignLeadRecord({ leadId: lead.id, actorId: people.founderA, targetId: randomUUID(), reason: "workload", note: "", expectedVersion: null, requestId: null })).outcome, "target");
     });
 
-    test("release returns the lead to the pool; follow-ups go to the person who released it", async () => {
+    test("release returns the case to the pool, with its follow-ups waiting there for the next claimer (F04)", async () => {
       const lead = await makeLead("Release", people.assocA);
       const fu = await followUp(lead.id, people.assocA, "pending at release", "now() + interval '1 day'");
       const result = await own.assignLeadRecord({ leadId: lead.id, actorId: people.founderA, targetId: null, reason: "team_change", note: "", expectedVersion: null, requestId: null });
       assert.equal(result.outcome, "assigned");
       assert.equal(await owner(lead.id), null);
-      assert.equal((await sql<{ a: string }>(`select assigned_to::text as a from follow_ups where id = $1::uuid`, [fu]))[0].a, people.founderA);
+      assert.equal((await sql<{ a: string | null }>(`select assigned_to::text as a from follow_ups where id = $1::uuid`, [fu]))[0].a, null, "back in the unclaimed queue");
       assert.equal((await data.getLead(lead.id, people.assocA)).access, "pool");
       const event = (await sql<{ kind: string; new_owner: string | null }>(`select kind, new_owner::text from lead_ownership_events where lead_id = $1::uuid order by created_at desc limit 1`, [lead.id]))[0];
       assert.deepEqual(event, { kind: "release", new_owner: null });
+      assert.equal((await own.claimLeadRecord(lead.id, people.assocB)).outcome, "claimed");
+      assert.equal((await sql<{ a: string | null }>(`select assigned_to::text as a from follow_ups where id = $1::uuid`, [fu]))[0].a, people.assocB, "the next person to claim it gets them");
+    });
+
+    test("a Counsellor never releases their own case, even with an extra permission (F04)", async () => {
+      const holder = await freshAssociate("Self release");
+      await admin.setUserPermission(people.founderA, holder, "team.view_summary", true);
+      await admin.setUserPermission(people.founderA, holder, "team.assign", true);
+      const lead = await makeLead("SelfRelease", holder);
+      const result = await own.assignLeadRecord({ leadId: lead.id, actorId: holder, targetId: null, reason: "workload", note: "", expectedVersion: null, requestId: null });
+      assert.equal(result.outcome, "forbidden");
+      assert.equal(await owner(lead.id), holder);
     });
 
     test("associates request; Founders or managers decide; every step is recorded", async () => {
@@ -670,7 +719,11 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.equal(await admin.setMemberRole(people.founderB, subject, "sales_associate"), "saved");
       assert.equal(await perm(subject, "team.view_summary"), false);
 
-      assert.equal(await admin.setMemberActive(people.founderA, subject, false), "saved");
+      // Their open cases must go somewhere first (Q05).
+      assert.equal(await admin.setMemberActive(people.founderA, subject, false), "moves");
+      assert.equal(await data.loadViewer(subject) !== null, true, "nothing changed");
+      assert.equal(await admin.setMemberActive(people.founderA, subject, false, { dm: "pool" }), "saved");
+      assert.equal(await owner(lead.id), null, "the case went back to the team's unclaimed queue");
       assert.equal(await data.loadViewer(subject), null);
       assert.equal(await perm(subject, "leads.claim"), false);
       assert.equal((await data.getLead(lead.id, subject)).lead, null);
@@ -811,8 +864,8 @@ describe("Phase 2 roles and confidentiality (QA branch)", { skip: !enabled }, ()
       assert.notEqual(await inToday(viewer, lead.id), "uncontacted");
       assert.ok(!(await inView(viewer, lead.reference, lead.id)), "not listed under Not yet called");
       assert.ok(!(await inView(people.founderA, lead.name, lead.id)));
-      const follow = (await sql<{ status: string; assigned_to: string; note: string }>(`select status::text, assigned_to::text, note from follow_ups where id = $1::uuid`, [logged.followUpId]))[0];
-      assert.deepEqual(follow, { status: "pending", assigned_to: people.founderA, note: "try again" }, "the follow-up is kept, now the releaser's");
+      const follow = (await sql<{ status: string; assigned_to: string | null; note: string }>(`select status::text, assigned_to::text, note from follow_ups where id = $1::uuid`, [logged.followUpId]))[0];
+      assert.deepEqual(follow, { status: "pending", assigned_to: null, note: "try again" }, "the follow-up is kept, waiting in the unclaimed queue (F04)");
     });
 
     test("the rule follows the call log even if the contact time is missing", async () => {

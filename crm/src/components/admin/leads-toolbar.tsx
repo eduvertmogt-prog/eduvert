@@ -7,7 +7,6 @@ import { ChoiceGroup } from "@/components/admin/choice";
 import { InputField, SelectField } from "@/components/admin/field";
 import { Button } from "@/components/admin/button";
 import { Sheet, PrimaryButton } from "@/components/admin/sheet";
-import { QUALITY_OPTIONS } from "@/lib/crm/labels";
 
 /** Quick views, in the order the work happens. "Not yet called" and "No answer" match the Today groups of the same name. */
 const VIEWS = [
@@ -18,6 +17,8 @@ const VIEWS = [
   { value: "no_next_step", label: "No next step" },
   { value: "due", label: "Follow-up due" },
   { value: "unassigned", label: "Unassigned" },
+  // Enquiries saved with a phone number only; their owner adds the name and email (decision F18).
+  { value: "incomplete", label: "Incomplete" },
 ] as const;
 
 /* Quick views are underline tabs (still buttons with aria-pressed in a group): a 44px hit, a 2px ink underline when pressed. */
@@ -37,7 +38,7 @@ const SORTS = [
   { value: "updated", label: "Recently updated" },
 ];
 
-const SHEET_KEYS = ["stage", "quality", "assigned", "from", "to", "sort"] as const;
+const SHEET_KEYS = ["stage", "assigned", "from", "to", "sort"] as const;
 type SheetKey = (typeof SHEET_KEYS)[number];
 
 type Team = { id: string; name: string }[];
@@ -107,8 +108,6 @@ function activeFilters(params: URLSearchParams, team: Team, stages: CrmTeams): {
   const chips: { key: SheetKey; text: string }[] = [];
   const stage = params.get("stage");
   if (stage) chips.push({ key: "stage", text: `Stage: ${stages.find((item) => item.id === stage)?.name ?? stage}` });
-  const quality = params.get("quality");
-  if (quality) chips.push({ key: "quality", text: `Quality: ${labelOf(QUALITY_OPTIONS, quality)}` });
   const assigned = params.get("assigned");
   if (assigned) chips.push({ key: "assigned", text: `Owner: ${team.find((member) => member.id === assigned)?.name ?? "Selected teammate"}` });
   const from = params.get("from");
@@ -304,7 +303,6 @@ function FilterSheet({ open, onClose, params, team, crmTeams, onApply }: { open:
         }}
       >
         <SelectField name="stage" label="Stage" defaultValue={params.get("stage") ?? ""} options={[{ value: "", label: "Any" }, ...crmTeams.map((item) => ({ value: item.id, label: item.name }))]} />
-        <SelectField name="quality" label="Lead quality" defaultValue={params.get("quality") ?? ""} options={[{ value: "", label: "Any" }, ...QUALITY_OPTIONS]} />
         {team.length > 0 ? (
           <SelectField className="col-span-2" name="assigned" label="Owner" defaultValue={params.get("assigned") ?? ""} options={[{ value: "", label: "Anyone" }, ...team.map((member) => ({ value: member.id, label: member.name }))]} />
         ) : null}

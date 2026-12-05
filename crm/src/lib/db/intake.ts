@@ -4,8 +4,8 @@ import { normalisePhone } from "@/lib/crm/phone";
 export { normalisePhone };
 
 /**
- * One website submission, as the EduVert websites send it. Matching rules live in crm_ingest_submission (migration 0014);
- * this module only normalises phone and email and calls it. The HTTP intake (signed, per website) is the next slice.
+ * One website submission, as the EduVert websites send it. Matching rules live in crm_ingest_submission (migration 0012);
+ * this module only normalises phone and email and calls it.
  */
 export type SubmissionInput = {
   site: "dm" | "sa";
@@ -14,14 +14,16 @@ export type SubmissionInput = {
   formVersion?: string;
   intent: string;
   submittedAt?: string;
-  /** A phone, a valid email, or both. */
-  contact: { name: string; phone?: string | null; email?: string | null };
+  /**
+   * An Indian mobile number always. Without the name or the email the enquiry is saved as Incomplete (decision F18);
+   * email-only enquiries are not accepted (Q19).
+   */
+  contact: { name: string | null; phone: string; email?: string | null };
   student?: { name: string; relationship: "parent" | "guardian" | "sibling" | "other" } | null;
   program?: { kind: "course" | "destination"; slug: string; label?: string } | null;
   intake?: string | null;
   message?: string | null;
   preferredTime?: string | null;
-  liveClassSessionId?: string | null;
   attribution?: Partial<Record<
     "page_url" | "referrer" | "cta" | "utm_source" | "utm_medium" | "utm_campaign" | "utm_content" | "utm_term" | "utm_id"
     | "gclid" | "gbraid" | "wbraid" | "fbclid" | "fbp" | "fbc", string
@@ -40,10 +42,12 @@ export function normaliseEmail(raw: string | null | undefined): string | null {
 
 export async function ingestSubmission(input: SubmissionInput): Promise<IngestResult> {
   const phoneRaw = (input.contact.phone ?? "").trim();
-  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
-  if (phoneRaw && !phone) throw new Error("CRM_INTAKE: contact phone");
-  const email = normaliseEmail(input.contact.email);
-  if (!phone && !email) throw new Error("CRM_INTAKE: contact phone or email");
+  if (!phoneRaw) throw new Error("CRM_INTAKE: contact phone missing");
+  const phone = normalisePhone(phoneRaw);
+  if (!phone) throw new Error("CRM_INTAKE: contact phone");
+  const emailRaw = (input.contact.email ?? "").trim();
+  const email = emailRaw ? normaliseEmail(emailRaw) : null;
+  if (emailRaw && !email) throw new Error("CRM_INTAKE: contact email");
   const payload = {
     site: input.site,
     submission_id: input.submissionId,
@@ -51,13 +55,12 @@ export async function ingestSubmission(input: SubmissionInput): Promise<IngestRe
     form_version: input.formVersion ?? null,
     intent: input.intent,
     submitted_at: input.submittedAt ?? new Date().toISOString(),
-    contact: { name: input.contact.name, phone, email },
+    contact: { name: input.contact.name ?? null, phone, email },
     student: input.student ?? null,
     program: input.program ? { kind: input.program.kind, slug: input.program.slug, label: input.program.label ?? null } : null,
     intake: input.intake ?? null,
     message: input.message ?? null,
     preferred_time: input.preferredTime ?? null,
-    live_class_session_id: input.liveClassSessionId ?? null,
     attribution: input.attribution ?? {},
     consent: input.consent ? { given: input.consent.given, text_version: input.consent.textVersion ?? null } : null,
     client: input.client ? { ip_hash: input.client.ipHash ?? null, user_agent: input.client.userAgent ?? null } : null,

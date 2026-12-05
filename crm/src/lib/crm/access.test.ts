@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
+  DEFAULT_GRANTS,
   FULL_ONLY_FIELDS,
   PERMISSIONS,
   POOL_FIELDS,
@@ -55,14 +56,14 @@ describe("access level", () => {
 describe("field allowlists", () => {
   const lead = {
     id: "1", reference: "ABC12345", full_name: "Secret Name", whatsapp_number: "+919000000001",
-    form_status: "complete", status: "new", lead_quality: "hot", assigned_to: null, assignee_name: null, source: "Study Abroad website",
+    incomplete: false, status: "new", assigned_to: null, assignee_name: null, source: "Study Abroad website",
     utm_source: "facebook", utm_medium: "paid", utm_campaign: "c1", utm_content: "x", utm_term: "y", gclid: "g", fbclid: "f",
-    landing_page_url: "https://x", cta_source: "hero", created_at: "t", completed_at: "t", updated_at: "t",
-    last_contacted_at: "t", reached_at: "t", closed_at: null, deal_value: 1000, lost_reason: "secret reason", qualified_at: "t",
-    first_qualified_at: "t", qualified_by: "x", qualification_note: "secret", revenue_received: 5000, paid_at: "t",
-    transaction_reference: "UTR1", won_by: "x", next_follow_up_id: "fu", next_follow_up_at: "t", next_follow_up_note: "secret note",
-    team_id: "sa", program_kind: "destination", program: "study-in-canada", program_label: "Canada", intake: "Jan 2028", stage_key: "new",
-    stage_label: "New enquiry", needs_review: true, last_submission_at: "t", student_id: "secret-student", contact_id: "secret-contact",
+    landing_page_url: "https://x", cta_source: "hero", created_at: "t", updated_at: "t",
+    last_contacted_at: "t", reached_at: "t", closed_at: null, lost_reason: "secret reason", qualified_at: "t",
+    first_qualified_at: "t", qualified_by: "x", qualification_note: "secret", next_follow_up_id: "fu", next_follow_up_at: "t", next_follow_up_note: "secret note",
+    team_id: "sa", program_kind: "destination", program: "study-in-canada", program_label: "Canada", programmes: [{ slug: "study-in-canada", label: "Canada" }],
+    intake: "Jan 2028", intake_month: "2028-01-01", stage_key: "new",
+    stage_label: "Not Contacted", likely_duplicate: true, last_submission_at: "t", student_id: "secret-student", contact_id: "secret-contact",
   };
   test("pool exposes only enquiry id, programme, intake, source and receipt time", () => {
     const shaped = shapeLead(lead, "pool");
@@ -74,7 +75,7 @@ describe("field allowlists", () => {
   test("summary is an explicit allowlist without contact details, free text or money", () => {
     const shaped = shapeLead(lead, "summary");
     assert.deepEqual(Object.keys(shaped).sort(), [...POOL_FIELDS, ...SUMMARY_FIELDS, "access"].sort());
-    for (const secret of ["+919000000001", "secret note", "secret reason", "UTR1", "https://x"]) {
+    for (const secret of ["+919000000001", "secret note", "secret reason", "https://x"]) {
       assert.ok(!JSON.stringify(shaped).includes(secret), `summary leaked ${secret}`);
     }
     assert.equal(shaped.full_name, "Secret Name");
@@ -102,12 +103,27 @@ describe("permission resolution", () => {
       assert.equal(effectivePermission({ role: "founder", active: true, roleDefaults: {}, overrides: {} }, permission.key), true);
     }
   });
-  test("associates can never receive the protected boundaries, even by override", () => {
-    const protectedKeys = ["team.view_summary", "team.view_full", "team.edit", "team.assign", "team.exceed_capacity", "reports.team", "insights.team", "leads.export", "admin.team"] as const;
-    for (const key of protectedKeys) {
+  test("Counsellors never get team administration, Counsellor management or all teams, even by override", () => {
+    for (const key of ["admin.team", "team.manage_counsellors", "teams.all"] as const) {
       assert.equal(roleLock("sales_associate", key), false, key);
       assert.equal(effectivePermission({ role: "sales_associate", active: true, roleDefaults: { [key]: true }, overrides: { [key]: true } }, key), false, key);
     }
+  });
+  test("a Founder can give one Counsellor an extra permission, which the role default leaves off (D02)", () => {
+    const extras = ["team.view_summary", "team.view_full", "team.edit", "team.assign", "team.exceed_capacity", "reports.team", "insights.team", "leads.export"] as const;
+    for (const key of extras) {
+      assert.equal(roleLock("sales_associate", key), null, key);
+      assert.equal(effectivePermission({ role: "sales_associate", active: true, roleDefaults: {}, overrides: {} }, key), false, key);
+    }
+    const grants = { "team.view_summary": true, "team.view_full": true, "team.edit": true } as const;
+    assert.equal(effectivePermission({ role: "sales_associate", active: true, roleDefaults: {}, overrides: grants }, "team.edit"), true);
+  });
+  test("Managers work on their team's cases and manage Counsellors by default (Q03, Q04)", () => {
+    for (const key of ["team.view_full", "team.edit", "team.manage_counsellors"] as const) {
+      assert.equal(DEFAULT_GRANTS.sales_manager[key], true, key);
+      assert.equal(effectivePermission({ role: "sales_manager", active: true, roleDefaults: DEFAULT_GRANTS.sales_manager, overrides: {} }, key), true, key);
+    }
+    assert.equal(roleLock("founder", "team.manage_counsellors"), true);
   });
   test("nobody but a founder can manage the team", () => {
     assert.equal(roleLock("sales_manager", "admin.team"), false);
@@ -131,7 +147,8 @@ describe("permission resolution", () => {
   });
   test("override changes: never on yourself, never on a locked entry", () => {
     assert.equal(canChangeOverride({ actorId: "f1", targetId: "f1", targetRole: "founder", key: "leads.export" }), "self");
-    assert.equal(canChangeOverride({ actorId: "f1", targetId: "a1", targetRole: "sales_associate", key: "team.view_full" }), "locked");
+    assert.equal(canChangeOverride({ actorId: "f1", targetId: "a1", targetRole: "sales_associate", key: "admin.team" }), "locked");
+    assert.equal(canChangeOverride({ actorId: "f1", targetId: "a1", targetRole: "sales_associate", key: "team.view_full" }), "ok");
     assert.equal(canChangeOverride({ actorId: "f1", targetId: "f2", targetRole: "founder", key: "leads.export" }), "locked");
     assert.equal(canChangeOverride({ actorId: "f1", targetId: "m1", targetRole: "sales_manager", key: "leads.export" }), "ok");
     assert.equal(canChangeOverride({ actorId: "f1", targetId: "a1", targetRole: "sales_associate", key: "leads.claim" }), "ok");
@@ -160,8 +177,8 @@ describe("reasons and phone numbers", () => {
     assert.equal(normaliseLookupPhone("5876543210"), null);
     assert.equal(normaliseLookupPhone("98765432101"), null);
     assert.equal(normaliseLookupPhone("%987%"), null);
-    assert.equal(normaliseLookupPhone("+44 7700 900123"), "+447700900123", "parents and students abroad");
-    assert.equal(normaliseLookupPhone("+1 (416) 555-0100"), "+14165550100");
+    assert.equal(normaliseLookupPhone("+44 7700 900123"), null, "one Indian mobile rule everywhere (Q20)");
+    assert.equal(normaliseLookupPhone("+1 (416) 555-0100"), null);
     assert.equal(normaliseLookupPhone("+91 98765"), null, "an Indian number must be complete");
     assert.equal(normaliseLookupPhone("+0123456789"), null);
     assert.equal(normaliseLookupPhone("447700900123"), null, "a foreign number needs its +");

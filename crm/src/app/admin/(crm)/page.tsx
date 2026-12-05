@@ -24,5 +24,5 @@ async function Home({ searchParams }: { searchParams: SearchParams }) {
   // Visibility is resolved inside the query from the session's user id, so the profile check and the query run together.
   const viewerId = await viewerIdForRead();
   const [profile, data] = await Promise.all([requireProfile(), dashboardData(scope, viewerId, CURRENT_WORKSPACE)]);
-  return <HomeView data={data} mine={scope === "mine"} profileId={profile.id} canClaim={profile.permissions.includes("leads.claim")} />;
+  return <HomeView data={data} mine={scope === "mine"} profileId={profile.id} canClaim={profile.permissions.includes("leads.claim")} showTeam={profile.workspace === "all"} />;
 }

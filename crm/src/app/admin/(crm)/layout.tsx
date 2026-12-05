@@ -48,29 +48,31 @@ export default function CrmLayout({ children }: { children: ReactNode }) {
 }
 
 /**
- * Warnings for the current workspace: website enquiries waiting to be delivered for too long (they are safe on the
- * website), a website that has stopped reporting its queue, and (for the team's manager) enquiries needing correction.
+ * Warnings for the teams of the current workspace, shown to the people who can act on them (the team's Managers and the
+ * Founders, decision D28): website enquiries waiting too long to be delivered (they are safe on the website), a website that
+ * has missed two reports in a row or has never reported, submissions the CRM could not accept, and enquiries needing
+ * correction. Each clears by itself once the problem is resolved (D45, D46).
  */
 async function WorkspaceNotices() {
   await connection();
   const profile = await requireProfile();
   const notices = await workspaceNotices(profile.id).catch(() => null);
-  if (!notices?.workspace) return null;
-  const site = WORKSPACE_NAME[notices.workspace] ?? notices.workspace;
+  if (!notices?.teams.length) return null;
   const now = new Date().getTime();
   const lines: { tone: "warn" | "danger"; text: string; href?: string; cta?: string }[] = [];
-  const queue = notices.queue;
-  if (queue) {
-    const stale = queue.reportedAt ? now - new Date(queue.reportedAt).getTime() > 20 * 60 * 1000 : true;
-    const oldest = queue.oldestPendingAt ? new Date(queue.oldestPendingAt).getTime() : null;
-    if (queue.pending > 0 && oldest !== null && now - oldest > 15 * 60 * 1000) {
-      lines.push({ tone: "danger", text: `${queue.pending} ${site} website ${queue.pending === 1 ? "enquiry has" : "enquiries have"} not reached the CRM since ${formatIst(queue.oldestPendingAt)}. ${queue.pending === 1 ? "It is" : "They are"} saved on the website and will arrive when delivery works again.${queue.lastError ? ` Last error: ${queue.lastError}.` : ""}` });
+  for (const notice of notices.teams) {
+    const site = WORKSPACE_NAME[notice.team] ?? notice.team;
+    const health = notice.health;
+    const oldest = health.oldestPendingAt ? new Date(health.oldestPendingAt).getTime() : null;
+    if (health.pending > 0 && oldest !== null && now - oldest > 15 * 60 * 1000) {
+      lines.push({ tone: "danger", text: `${health.pending} ${site} website ${health.pending === 1 ? "enquiry has" : "enquiries have"} not reached the CRM since ${formatIst(health.oldestPendingAt)}. ${health.pending === 1 ? "It is" : "They are"} saved on the website and will arrive when delivery works again.${health.lastError ? ` Last error: ${health.lastError}.` : ""}` });
     }
-    if (stale) lines.push({ tone: "warn", text: `The ${site} website has not reported its enquiry queue since ${queue.reportedAt ? formatIst(queue.reportedAt) : "it was set up"}. Check the scheduled delivery.` });
-    if (queue.rejected > 0) lines.push({ tone: "warn", text: `${queue.rejected} ${site} website ${queue.rejected === 1 ? "submission" : "submissions"} could not be sent at all (not valid as sent). Ask whoever looks after the website.` });
-  }
-  if (notices.canReview && notices.held > 0) {
-    lines.push({ tone: "warn", text: `${notices.held} ${site} website ${notices.held === 1 ? "enquiry needs" : "enquiries need"} correcting before ${notices.held === 1 ? "it can" : "they can"} be filed.`, href: "/admin/review", cta: "Review" });
+    if (health.state === "never") lines.push({ tone: "warn", text: `The ${site} website has never reported its enquiry queue to the CRM. Check that its scheduled delivery is set up.`, href: "/admin/settings", cta: "Status" });
+    if (health.state === "missed") lines.push({ tone: "warn", text: `The ${site} website has missed its last reports (last one ${formatIst(health.reportedAt)}). Check its scheduled delivery.`, href: "/admin/settings", cta: "Status" });
+    if (health.rejected > 0) lines.push({ tone: "warn", text: `${health.rejected} ${site} website ${health.rejected === 1 ? "submission" : "submissions"} could not be sent at all and ${health.rejected === 1 ? "is" : "are"} not resolved yet. Ask whoever looks after the website.` });
+    if (notice.held > 0) {
+      lines.push({ tone: "warn", text: `${notice.held} ${site} website ${notice.held === 1 ? "enquiry needs" : "enquiries need"} correcting before ${notice.held === 1 ? "it can" : "they can"} be filed.`, href: "/admin/review", cta: "Review" });
+    }
   }
   if (!lines.length) return null;
   return (
@@ -141,7 +143,7 @@ async function SignedInProfile() {
 async function Tour() {
   await connection();
   const profile = await requireProfile();
-  const [record, capacity] = await Promise.all([tourRecord(profile.id).catch(() => "unknown" as const), associateCapacity().catch(() => 20)]);
+  const [record, capacity] = await Promise.all([tourRecord(profile.id).catch(() => "unknown" as const), associateCapacity().catch(() => 20 as number | null)]);
   const autoStart = record === null || (record !== "unknown" && record.version < TOUR_VERSION);
   return <GuidedTour steps={tourSteps({ role: profile.role, permissions: profile.permissions, capacity })} autoStart={autoStart} />;
 }

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
 import { connection } from "next/server";
-import { ChartColumn, ChevronRight, Compass, Settings as SettingsIcon, UsersRound, CalendarRange } from "lucide-react";
+import { ChartColumn, ChevronRight, Compass, Inbox, Settings as SettingsIcon, UsersRound, Workflow } from "lucide-react";
 import { ChangePasswordForm } from "@/components/admin/auth-forms";
 import { SignOutButton } from "@/components/admin/sign-out-button";
 import { RequestList } from "@/components/admin/team-settings";
@@ -12,11 +12,15 @@ import { ROLE_LABEL } from "@/lib/crm/access";
 import { can } from "@/lib/crm/rules";
 import { pendingRequestsFor } from "@/lib/db/ownership";
 import { associateCapacity } from "@/lib/db/onboarding";
+import { websiteHealth, type SiteHealth } from "@/lib/db/held";
 import { checklist } from "@/lib/crm/tour";
+import { formatIst } from "@/lib/crm/time";
+import { WORKSPACE_NAME } from "@/lib/crm/workspaces";
 
 /**
  * "More" on a phone, "Settings" in the desktop rail: the same page, in the reading frame.
- * You, Insights (phone), Team (admins), then how the CRM works.
+ * You, Insights (phone), Team and stages (Founders; Managers for their Counsellors), website connections (Founders and
+ * Managers), then how the CRM works.
  */
 export default function SettingsPage() {
   return (
@@ -41,10 +45,12 @@ async function Settings() {
   await connection();
   const profile = await requireProfile();
   const admin = can(profile, "admin.team");
+  const manager = can(profile, "team.manage_counsellors");
   const assigner = can(profile, "team.assign");
-  const [requests, capacity] = await Promise.all([
-    assigner && !admin ? pendingRequestsFor(profile.id).catch(() => []) : Promise.resolve([]),
+  const [requests, capacity, health] = await Promise.all([
+    assigner && !admin && !manager ? pendingRequestsFor(profile.id).catch(() => []) : Promise.resolve([]),
     associateCapacity().catch(() => 20),
+    admin || assigner ? websiteHealth().catch(() => null) : Promise.resolve(null),
   ]);
   const steps = checklist({ role: profile.role, permissions: profile.permissions, capacity });
 
@@ -69,13 +75,15 @@ async function Settings() {
             <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
           </Link>
         </li>
-        <li className="lg:hidden">
-          <Link href="/admin/schedule" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail">
-            <CalendarRange aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
-            <span className="t-body flex-1">Batches and live classes</span>
-            <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
-          </Link>
-        </li>
+        {assigner ? (
+          <li>
+            <Link href="/admin/review" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail lg:px-0 lg:hover:bg-rail">
+              <Inbox aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
+              <span className="t-body flex-1">Needs correction</span>
+              <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
+            </Link>
+          </li>
+        ) : null}
       </ul>
 
       <SectionLabel>Password</SectionLabel>
@@ -105,22 +113,38 @@ async function Settings() {
         ))}
       </ol>
 
-      {admin ? (
+      {admin || manager ? (
         <>
           <SectionLabel>Team</SectionLabel>
           <ul className="divide-y divide-line border-b border-line">
             <li>
               <Link href="/admin/settings/team" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail lg:px-0 lg:hover:bg-rail">
                 <UsersRound aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
-                <span className="t-body flex-1">Team & Permissions</span>
+                <span className="t-body flex-1">{admin ? "Team & Permissions" : "Your Counsellors"}</span>
                 <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
               </Link>
             </li>
+            {admin ? (
+              <li>
+                <Link href="/admin/settings/pipeline" className="flex min-h-[52px] items-center gap-3 px-4 active:bg-rail lg:px-0 lg:hover:bg-rail">
+                  <Workflow aria-hidden="true" className="h-5 w-5 text-ink-3" strokeWidth={1.75} />
+                  <span className="t-body flex-1">Stages and courses</span>
+                  <ChevronRight aria-hidden="true" className="h-4 w-4 text-ink-3" strokeWidth={2} />
+                </Link>
+              </li>
+            ) : null}
           </ul>
         </>
       ) : null}
 
-      {assigner && !admin ? (
+      {health ? (
+        <>
+          <SectionLabel>Website connections</SectionLabel>
+          <WebsiteHealth sites={health} />
+        </>
+      ) : null}
+
+      {assigner && !admin && !manager ? (
         <>
           <SectionLabel count={requests.length}>Reassignment requests</SectionLabel>
           <RequestList requests={requests} />
@@ -130,17 +154,74 @@ async function Settings() {
       <SectionLabel>How this CRM works</SectionLabel>
       <ul className="divide-y divide-line border-b border-line">
         <Fact>Times are shown in India Standard Time.</Fact>
-        <Fact>New enquiries arrive unclaimed. Before you claim one you see only its enquiry ID, the course or destination and intake asked about, where it came from and when it arrived. Claim it to see the name and number and to work on it.</Fact>
-        <Fact>You see only your own team’s enquiries (Digital Marketing or Study Abroad) unless you have been given all teams. A lead’s details, notes and history are shown to its owner and to Founders. Only the owner (or a Founder) can change it. To hand a lead over, ask from the lead page; a Founder or manager decides, with a reason that is kept.</Fact>
-        <Fact>Logging “No answer” needs a follow-up time. It starts as 11 am on the next working day (Monday to Saturday), and you can pick another.</Fact>
-        <Fact>Saving a call result marks the lead’s follow-ups that are due today or overdue as done. A follow-up on a later day stays open unless you tick it. Tapping Call or WhatsApp on its own doesn’t mark anything done.</Fact>
-        <Fact>A lead with nothing scheduled shows under “No next step” on Today, so none gets lost between lists.</Fact>
-        <Fact>Stage changes, quality, Done and Move can be undone for a few seconds. Call logs, notes, owner changes, qualification, fees and payments can’t.</Fact>
-        <Fact>Payments are recorded under Fees on the case: deposits and instalments against the agreed fee. They never change the stage, and a mistake is voided with a reason, not deleted.</Fact>
-        <Fact>Won and lost leads stay in the CRM and leave the follow-up lists. Reopen brings them back.</Fact>
-        {admin ? <Fact>People join by invitation only. Send one under Team & Permissions: they get an email with a link to choose their own password. Nobody else ever sees it.</Fact> : null}
+        <Fact>
+          You work in the teams you belong to (Digital Marketing, Study Abroad or both). Someone in both can switch to a combined view of both teams, where every case
+          shows its team.
+        </Fact>
+        <Fact>
+          Every new enquiry starts at Not Contacted and arrives unclaimed in its team’s queue. Before claiming, Counsellors see only the enquiry ID, the course or
+          destination and intake, where it came from and when; Managers and Founders also see the name. Claiming makes it yours: each case has one owner.
+        </Fact>
+        <Fact>
+          A case can be changed by its owner, by the team’s Managers (except a case a Founder owns) and by Founders. Everything is recorded under the name of the person
+          who did it; working on a case never changes who owns it.
+        </Fact>
+        <Fact>
+          Counsellors can hold up to {capacity === null ? "any number of" : capacity} open cases in each team unless they have their own limit. To hand a case over,
+          ask from the case page; a Manager or Founder decides, with a reason that is kept. A case released to the queue takes its follow-ups with it, for whoever claims
+          it next.
+        </Fact>
+        <Fact>
+          Logging “No answer” needs a follow-up time (it starts at 11 am on the next working day, Monday to Saturday) and moves a Not Contacted case to Contact
+          Attempted. It never counts as having spoken to them.
+        </Fact>
+        <Fact>Saving a call result marks the case’s follow-ups that are due today or overdue as done. A follow-up on a later day stays open. Tapping Call or WhatsApp on its own changes nothing.</Fact>
+        <Fact>
+          A new follow-up goes to the case’s owner unless you choose someone else. It can’t be set in the past; to correct a wrong time, reschedule it. Today shows
+          overdue follow-ups, unanswered calls, enquiries not yet called (red once they have waited 24 hours, nights and weekends included), what is due today, and
+          open cases that have gone quiet with nothing scheduled.
+        </Fact>
+        <Fact>An enquiry saved with only a phone number is labelled Incomplete. Its owner adds the name and email to complete it.</Fact>
+        <Fact>Likely Duplicate is a label: the details match another contact or case. Nothing is merged and nothing has to be decided.</Fact>
+        <Fact>Qualified means they have shown interest and the enquiry is genuine. Clearing it removes the case from the qualified counts; the history stays.</Fact>
+        <Fact>
+          Closing a case without enrolment needs a reason from your team’s list. Follow-ups that are overdue when it closes are cancelled, and later ones are cancelled
+          if their time passes while it is closed. Reopening never brings them back.
+        </Fact>
+        <Fact>Stage changes, Done and Reschedule can be undone for a few seconds. Enrolled can’t be undone once a payment is recorded. Call logs, notes, owner changes, qualification, fees and payments can’t be undone.</Fact>
+        <Fact>
+          Fees are recorded on the case: the agreed fee (₹0 for a free place), one Token Deposit and one Complete Payment. A payment can be corrected, and every
+          correction is kept. Refunds and discounts are recorded separately. Only a Manager or Founder can void a payment, with a reason.
+        </Fact>
+        {assigner ? <Fact>Website enquiries the CRM could not file wait under Needs correction for a Manager or Founder. One about a course or destination the CRM doesn’t list yet waits for a Founder to add it.</Fact> : null}
+        {admin || manager ? <Fact>People join by invitation only: they get an email with a link to choose their own password. Nobody else ever sees it.</Fact> : null}
       </ul>
     </div>
+  );
+}
+
+/** Each website's connection: Connected while it reports its queue every few minutes; a warning after two missed reports (D28, D46). */
+function WebsiteHealth({ sites }: { sites: SiteHealth[] }) {
+  return (
+    <ul className="divide-y divide-line border-b border-line" data-testid="website-health">
+      {sites.map((site) => (
+        <li key={site.site} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 lg:px-0">
+          <span className="t-row">{WORKSPACE_NAME[site.site] ?? site.site} website</span>
+          <span className={`text-[13px] leading-[18px] font-semibold ${site.state === "connected" ? "text-ok" : "text-danger"}`}>
+            {site.state === "connected"
+              ? `Connected · last report ${formatIst(site.reportedAt)}`
+              : site.state === "never"
+                ? "Not connected: it has never reported"
+                : `Not reporting since ${formatIst(site.reportedAt)}`}
+          </span>
+          {site.state === "connected" && (site.pending > 0 || site.rejected > 0) ? (
+            <span className="w-full text-[12px] leading-4 text-ink-3">
+              {site.pending} waiting to be delivered · {site.rejected} not accepted
+            </span>
+          ) : null}
+        </li>
+      ))}
+    </ul>
   );
 }
 

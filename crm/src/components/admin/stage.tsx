@@ -67,8 +67,4 @@ export function stageHue(status: string): { color: string; tint: string } {
   return { color: `var(--st-${key})`, tint: `var(--st-${key}-bg)` };
 }
 
-/** Quality hue pair. Unrated has no hue. */
-export function qualityHue(quality: string): { color: string; tint: string } {
-  if (quality === "hot" || quality === "warm" || quality === "cold") return { color: `var(--q-${quality})`, tint: `var(--q-${quality}-bg)` };
-  return { color: "var(--text-2)", tint: "var(--bg-subtle)" };
-}
+

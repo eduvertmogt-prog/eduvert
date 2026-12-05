@@ -2,12 +2,12 @@ import { query } from "@/lib/db/client";
 import { blankHidden, isRole, tierSql, type Access, type PermissionKey, type Role } from "@/lib/crm/access";
 import type { DetailSource, SourceKind } from "@/lib/crm/source";
 import { istDateBound, istDayRange } from "@/lib/crm/time";
+import { phoneSearchDigits } from "@/lib/crm/phone";
 
 export const LEAD_PAGE_SIZE = 25;
 const UNAVAILABLE = "This service is unavailable right now.";
 
 const STATUSES = new Set(["new", "contacting", "interested", "proposal_sent", "won", "lost"]);
-const QUALITIES = new Set(["unrated", "hot", "warm", "cold"]);
 
 /**
  * A lead as one viewer may see it. Fields above the viewer's access level for this lead are null (see access.ts for the
@@ -19,10 +19,9 @@ export type LeadDirectoryRow = {
   reference: string;
   full_name: string | null;
   whatsapp_number: string | null;
-  form_status: "incomplete" | "complete";
-  completed_at: string | null;
+  /** Saved with a phone number but without the name or email; the owner completes it (decision F18). */
+  incomplete: boolean;
   status: string;
-  lead_quality: string;
   assigned_to: string | null;
   assignee_name: string | null;
   source: string;
@@ -39,7 +38,6 @@ export type LeadDirectoryRow = {
   updated_at: string;
   last_contacted_at: string | null;
   closed_at: string | null;
-  deal_value: number | null;
   lost_reason: string | null;
   qualified_at: string | null;
   first_qualified_at: string | null;
@@ -47,10 +45,6 @@ export type LeadDirectoryRow = {
   qualification_note: string | null;
   qualification_revoked_at: string | null;
   reached_at: string | null;
-  revenue_received: number | null;
-  paid_at: string | null;
-  transaction_reference: string | null;
-  won_by: string | null;
   next_follow_up_id: string | null;
   next_follow_up_at: string | null;
   next_follow_up_note: string | null;
@@ -61,19 +55,25 @@ export type LeadDirectoryRow = {
   program_kind: string | null;
   program: string | null;
   program_label: string | null;
+  /** Every course or destination on the case (Study Abroad lists all the countries asked about). */
+  programmes: { slug: string; label: string }[];
+  /** "Sep 2027", or null until staff choose the intake. */
   intake: string | null;
+  /** The intake month as stored ("2027-09-01"). */
+  intake_month: string | null;
   stage_key: string;
-  needs_review: boolean | null;
+  /** A label only: details match another contact or case. Nothing is merged and nobody has to decide (decision Q18). */
+  likely_duplicate: boolean | null;
   last_submission_at: string | null;
 };
 
 const DIRECTORY_COLUMNS = [
-  "id", "reference", "full_name", "whatsapp_number", "status", "lead_quality", "assigned_to", "assignee_name", "source", "utm_source", "utm_medium",
+  "id", "reference", "full_name", "whatsapp_number", "status", "assigned_to", "assignee_name", "source", "utm_source", "utm_medium",
   "utm_campaign", "utm_content", "utm_term", "gclid", "fbclid", "landing_page_url", "cta_source", "created_at", "updated_at",
-  "last_contacted_at", "closed_at", "deal_value", "lost_reason", "next_follow_up_id", "next_follow_up_at", "next_follow_up_note",
-  "form_status", "completed_at", "qualified_at", "first_qualified_at", "qualified_by", "qualification_note", "qualification_revoked_at",
-  "reached_at", "revenue_received", "paid_at", "transaction_reference", "won_by",
-  "team_id", "student_id", "contact_id", "program_kind", "program", "program_label", "intake", "stage_key", "needs_review", "last_submission_at",
+  "last_contacted_at", "closed_at", "lost_reason", "next_follow_up_id", "next_follow_up_at", "next_follow_up_note",
+  "incomplete", "qualified_at", "first_qualified_at", "qualified_by", "qualification_note", "qualification_revoked_at", "reached_at",
+  "team_id", "student_id", "contact_id", "program_kind", "program", "program_label", "programmes", "intake", "intake_month", "stage_key",
+  "likely_duplicate", "last_submission_at",
 ];
 
 /** Every lead_directory column, each at the row's access level, plus `access`. `alias` must carry an `access` column. */
@@ -97,9 +97,13 @@ function NEVER_CALLED(alias: string) {
  * is lead_directory with each row's access level for that viewer. Rows at access 'none' are never selected, and every
  * column above the row's level is selected as null, so a hidden value never leaves the database.
  */
-/** A team ID, the person's saved workspace ("current"), or null for every team the person may see (a single case). */
+/**
+ * A team ID, "all" (the combined workspace of someone in more than one team), the person's saved workspace ("current"), or
+ * null for every team the person may see (a single case).
+ */
 export type Workspace = string | null;
 export const CURRENT_WORKSPACE = "current";
+export const ALL_WORKSPACES = "all";
 
 /**
  * The viewer, resolved inside the statement. With a workspace, the viewer is narrowed to that team (crm_viewer_in): lists,
@@ -110,6 +114,7 @@ function viewerCte(param: string, workspace: Workspace = null) {
   if (workspace == null) return `v as (select * from crm_viewer(${param}::uuid))`;
   // The person's own saved workspace, resolved in the same statement (no extra round trip).
   if (workspace === CURRENT_WORKSPACE) return `v as (select * from crm_viewer_in(${param}::uuid, crm_workspace(${param}::uuid)))`;
+  if (workspace === ALL_WORKSPACES) return `v as (select * from crm_viewer_in(${param}::uuid, 'all'))`;
   if (!/^[a-z][a-z0-9_]{1,15}$/.test(workspace)) throw new Error("Invalid workspace.");
   return `v as (select * from crm_viewer_in(${param}::uuid, '${workspace}'))`;
 }
@@ -119,8 +124,8 @@ const DIR_CTE = `dir as (
        )`;
 
 /** EduVert: the case around a lead. Contacts, submissions and conflicts need full access; the rest follows the row. */
-export type CaseStage = { key: string; label: string; phase: string; active: boolean };
-export type CaseContact = { id: string; name: string; phone: string | null; email: string | null; relationship: string; primary: boolean };
+export type CaseStage = { key: string; label: string; phase: string; active: boolean; systemRole: "initial" | "attempted" | null };
+export type CaseContact = { id: string; name: string | null; phone: string | null; email: string | null; relationship: string; primary: boolean };
 export type CaseSubmission = {
   id: string;
   site: string;
@@ -128,7 +133,7 @@ export type CaseSubmission = {
   intent: string;
   submittedAt: string;
   outcome: string;
-  contactName: string;
+  contactName: string | null;
   contactPhone: string | null;
   contactEmail: string | null;
   studentName: string | null;
@@ -138,27 +143,31 @@ export type CaseSubmission = {
   message: string | null;
   preferredTime: string | null;
   attribution: Record<string, string>;
+  /** The notice and consent record exactly as received (true, false, or none sent). Never a marketing opt-in. */
   consent: boolean | null;
+  consentVersion: string | null;
   /** website, or how staff say it reached them (phone_call, walk_in, ...), with who entered it. */
   channel: string;
   enteredBy: string | null;
 };
+/** Why the case carries the Likely Duplicate label. Kept as found; nothing is merged and no decision is asked for. */
 export type CaseConflict = {
   id: string;
   reason: "phone_and_email_differ" | "shared_phone" | "shared_email";
-  status: string;
   createdAt: string;
   /** The other person's name, only when the viewer may see one of their cases in full. */
   otherName: string | null;
   /** The other person has a case the viewer can open. */
   otherLeadId: string | null;
-  /** Raised by this case's own submission: it is reviewed here (the other side only sees it). */
-  own: boolean;
 };
 export type CaseInfo = {
   team: { id: string; name: string } | null;
   studentName: string | null;
+  /** The student is the contact themself (not a parent enquiring for a child). */
+  studentIsContact: boolean;
   stages: CaseStage[];
+  /** The team's reasons for closing a case without enrolment. */
+  closeReasons: string[];
   contacts: CaseContact[];
   submissions: CaseSubmission[];
   conflicts: CaseConflict[];
@@ -174,10 +183,18 @@ function caseInfoOf(value: unknown): CaseInfo {
   return {
     team: team ? { id: String(team.id), name: String(team.name) } : null,
     studentName: nullableText(record.student_name),
-    stages: asRecords(record.stages).map((row) => ({ key: String(row.key), label: String(row.label), phase: String(row.phase), active: row.active !== false })),
+    studentIsContact: record.student_is_contact !== false,
+    stages: asRecords(record.stages).map((row) => ({
+      key: String(row.key),
+      label: String(row.label),
+      phase: String(row.phase),
+      active: row.active !== false,
+      systemRole: row.system_role === "initial" || row.system_role === "attempted" ? row.system_role : null,
+    })),
+    closeReasons: Array.isArray(record.close_reasons) ? (record.close_reasons as unknown[]).map(String) : [],
     contacts: asRecords(record.contacts).map((row) => ({
       id: String(row.id),
-      name: String(row.name ?? ""),
+      name: nullableText(row.name),
       phone: nullableText(row.phone),
       email: nullableText(row.email),
       relationship: String(row.relationship ?? "self"),
@@ -193,7 +210,7 @@ function caseInfoOf(value: unknown): CaseInfo {
         intent: String(row.intent),
         submittedAt: text(row.submitted_at) ?? "",
         outcome: String(row.outcome),
-        contactName: String(row.contact_name ?? ""),
+        contactName: nullableText(row.contact_name),
         contactPhone: nullableText(row.contact_phone),
         contactEmail: nullableText(row.contact_email),
         studentName: nullableText(row.student_name),
@@ -204,6 +221,7 @@ function caseInfoOf(value: unknown): CaseInfo {
         preferredTime: nullableText(row.preferred_time),
         attribution,
         consent: row.consent == null ? null : row.consent === true,
+        consentVersion: nullableText(row.consent_text_version),
         channel: String(row.channel ?? "website"),
         enteredBy: nullableText(row.entered_by_name),
       };
@@ -211,11 +229,9 @@ function caseInfoOf(value: unknown): CaseInfo {
     conflicts: asRecords(record.conflicts).map((row) => ({
       id: String(row.id),
       reason: (["phone_and_email_differ", "shared_phone", "shared_email"].includes(String(row.reason)) ? String(row.reason) : "phone_and_email_differ") as CaseConflict["reason"],
-      status: String(row.status),
       createdAt: text(row.created_at) ?? "",
       otherName: nullableText(row.other_name),
       otherLeadId: nullableText(row.other_lead_id),
-      own: row.own === true,
     })),
     otherCases: asRecords(record.other_cases).map((row) => ({
       id: String(row.id),
@@ -228,7 +244,7 @@ function caseInfoOf(value: unknown): CaseInfo {
   };
 }
 
-const EMPTY_CASE: CaseInfo = { team: null, studentName: null, stages: [], contacts: [], submissions: [], conflicts: [], otherCases: [] };
+const EMPTY_CASE: CaseInfo = { team: null, studentName: null, studentIsContact: true, stages: [], closeReasons: [], contacts: [], submissions: [], conflicts: [], otherCases: [] };
 
 export type LeadFilters = {
   q?: string;
@@ -238,7 +254,6 @@ export type LeadFilters = {
   team?: string;
   /** A stage of the current workspace's pipeline. */
   stage?: string;
-  quality?: string;
   assigned?: string;
   from?: string;
   to?: string;
@@ -275,6 +290,11 @@ function nullableText(value: unknown): string | null {
   return value == null ? null : String(value);
 }
 
+/** A case's programmes as stored (a JSON list of {slug, label}). */
+function programmesOf(value: unknown): { slug: string; label: string }[] {
+  return asRecords(value).map((item) => ({ slug: String(item.slug ?? ""), label: String(item.label ?? item.slug ?? "") })).filter((item) => item.slug);
+}
+
 function leadRow(row: Record<string, unknown>): LeadDirectoryRow {
   const access = accessOf(row.access);
   return blankHidden({
@@ -282,19 +302,13 @@ function leadRow(row: Record<string, unknown>): LeadDirectoryRow {
     access,
     full_name: nullableText(row.full_name),
     whatsapp_number: nullableText(row.whatsapp_number),
-    form_status: row.form_status === "incomplete" ? "incomplete" : "complete",
-    completed_at: text(row.completed_at),
-    deal_value: row.deal_value == null ? null : Number(row.deal_value),
+    incomplete: row.incomplete === true,
     qualified_at: text(row.qualified_at),
     first_qualified_at: text(row.first_qualified_at),
     qualified_by: row.qualified_by == null ? null : String(row.qualified_by),
     qualification_note: row.qualification_note == null ? null : String(row.qualification_note),
     qualification_revoked_at: text(row.qualification_revoked_at),
     reached_at: text(row.reached_at),
-    revenue_received: row.revenue_received == null ? null : Number(row.revenue_received),
-    paid_at: text(row.paid_at),
-    transaction_reference: row.transaction_reference == null ? null : String(row.transaction_reference),
-    won_by: row.won_by == null ? null : String(row.won_by),
     created_at: text(row.created_at) ?? "",
     updated_at: text(row.updated_at) ?? "",
     last_contacted_at: text(row.last_contacted_at),
@@ -308,9 +322,11 @@ function leadRow(row: Record<string, unknown>): LeadDirectoryRow {
     program_kind: nullableText(row.program_kind),
     program: nullableText(row.program),
     program_label: nullableText(row.program_label),
+    programmes: programmesOf(row.programmes),
     intake: nullableText(row.intake),
+    intake_month: nullableText(row.intake_month),
     stage_key: String(row.stage_key ?? ""),
-    needs_review: row.needs_review == null ? null : row.needs_review === true,
+    likely_duplicate: row.likely_duplicate == null ? null : row.likely_duplicate === true,
     last_submission_at: text(row.last_submission_at),
   }, access);
 }
@@ -333,18 +349,15 @@ export type LeadListRow = {
   reference: string;
   full_name: string | null;
   whatsapp_number: string | null;
-  form_status: "incomplete" | "complete";
+  incomplete: boolean;
   status: string;
-  lead_quality: string | null;
   assigned_to: string | null;
   assignee_name: string | null;
   created_at: string;
-  completed_at: string | null;
   last_contacted_at: string | null;
   reached_at: string | null;
   next_follow_up_at: string | null;
   qualified_at: string | null;
-  revenue_received: number | null;
   source: string | null;
   utm_source: string | null;
   /* EduVert case */
@@ -354,7 +367,7 @@ export type LeadListRow = {
   stage_key: string;
   /** The team's name for the stage (pipeline_stages), shown in place of the phase name. */
   stage_label: string | null;
-  needs_review: boolean | null;
+  likely_duplicate: boolean | null;
 };
 
 /** The list columns of a row that carries `access` (alias d), each at that row's level. */
@@ -365,18 +378,15 @@ function listColumns(alias = "d") {
     `${alias}.reference`,
     tierSql("full_name", alias),
     tierSql("whatsapp_number", alias),
-    `${alias}.form_status::text as form_status`,
+    `${alias}.incomplete`,
     `${alias}.status::text as status`,
-    `case when ${alias}.access in ('full', 'summary') then ${alias}.lead_quality::text end as lead_quality`,
     `case when ${alias}.access in ('full', 'summary') then ${alias}.assigned_to::text end as assigned_to`,
     tierSql("assignee_name", alias),
     `${alias}.created_at`,
-    `${alias}.completed_at`,
     tierSql("last_contacted_at", alias),
     tierSql("reached_at", alias),
     tierSql("next_follow_up_at", alias),
     tierSql("qualified_at", alias),
-    tierSql("revenue_received", alias),
     `${alias}.source`,
     `${alias}.utm_source`,
     `${alias}.team_id`,
@@ -384,7 +394,7 @@ function listColumns(alias = "d") {
     `${alias}.intake`,
     `${alias}.stage_key`,
     `(select ps.label from pipeline_stages ps where ps.team_id = ${alias}.team_id and ps.key = ${alias}.stage_key) as stage_label`,
-    tierSql("needs_review", alias),
+    tierSql("likely_duplicate", alias),
   ].join(", ");
 }
 
@@ -396,18 +406,15 @@ function listRow(row: Record<string, unknown>): LeadListRow {
     reference: String(row.reference ?? ""),
     full_name: nullableText(row.full_name),
     whatsapp_number: nullableText(row.whatsapp_number),
-    form_status: row.form_status === "incomplete" ? "incomplete" : "complete",
+    incomplete: row.incomplete === true,
     status: String(row.status ?? "new"),
-    lead_quality: row.lead_quality == null ? null : String(row.lead_quality),
     assigned_to: row.assigned_to == null ? null : String(row.assigned_to),
     assignee_name: row.assignee_name == null ? null : String(row.assignee_name),
     created_at: text(row.created_at) ?? "",
-    completed_at: text(row.completed_at),
     last_contacted_at: text(row.last_contacted_at),
     reached_at: text(row.reached_at),
     next_follow_up_at: text(row.next_follow_up_at),
     qualified_at: text(row.qualified_at),
-    revenue_received: row.revenue_received == null ? null : Number(row.revenue_received),
     source: nullableText(row.source),
     utm_source: nullableText(row.utm_source),
     team_id: String(row.team_id ?? ""),
@@ -415,7 +422,7 @@ function listRow(row: Record<string, unknown>): LeadListRow {
     intake: nullableText(row.intake),
     stage_key: String(row.stage_key ?? ""),
     stage_label: nullableText(row.stage_label),
-    needs_review: row.needs_review == null ? null : row.needs_review === true,
+    likely_duplicate: row.likely_duplicate == null ? null : row.likely_duplicate === true,
   } satisfies LeadListRow, access);
 }
 
@@ -439,7 +446,6 @@ export function normaliseLeadFilters(raw: Record<string, string | string[] | und
     status: STATUSES.has(one(raw.status)) ? one(raw.status) : "",
     team: /^[a-z][a-z0-9_]{1,15}$/.test(one(raw.team)) ? one(raw.team) : "",
     stage: /^[a-z][a-z0-9_]{1,39}$/.test(one(raw.stage)) ? one(raw.stage) : "",
-    quality: QUALITIES.has(one(raw.quality)) ? one(raw.quality) : "",
     assigned: /^[0-9a-f-]{36}$/i.test(one(raw.assigned)) ? one(raw.assigned) : "",
     from: /^\d{4}-\d{2}-\d{2}$/.test(one(raw.from)) ? one(raw.from) : "",
     to: /^\d{4}-\d{2}-\d{2}$/.test(one(raw.to)) ? one(raw.to) : "",
@@ -471,11 +477,16 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
   const NOT_POOL = "dir.access <> 'pool'";
   const term = cleanTerm(filters.q);
   if (term) {
-    const digits = term.replace(/\D/g, "");
+    // Phone digits: "09876…", "+91 9876…" and "9876…" search the same number, on the case and on every contact linked to
+    // its student (a parent's or second number), only on cases the viewer sees in full (decision D29).
+    const digits = phoneSearchDigits(filters.q);
     const reference = term.replace(/[^0-9A-Za-z]/g, "").toUpperCase();
-    const phone = digits.length >= 3 ? " or dir.whatsapp_number like $#" : "";
+    const phone = digits
+      ? ` or dir.whatsapp_number like $# or exists (select 1 from student_contacts psc join contacts pc on pc.id = psc.contact_id
+            where psc.student_id = dir.student_id and pc.phone like $#)`
+      : "";
     const values: unknown[] = [`%${term}%`, `%${term}%`];
-    if (phone) values.push(`%${digits}%`);
+    if (phone) values.push(`%${digits}%`, `%${digits}%`);
     values.push(`%${term}%`, `%${term}%`, reference);
     add(
       `(case dir.access
@@ -490,8 +501,9 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
   // "Not yet called": the list behind the Today group of that name. Decided by recorded call history only (no call outcome
   // has ever been logged), never by ownership: an unclaimed enquiry nobody has called is included; a lead that was called and
   // then released back to the pool is not. Pool rows may appear.
-  if (filters.view === "new") add(`dir.status = 'new' and dir.form_status = 'complete' and ${NEVER_CALLED("dir")}`);
-  if (filters.view === "incomplete") add(`dir.form_status = 'incomplete' and dir.status not in ('won', 'lost')`);
+  if (filters.view === "new") add(`dir.status = 'new' and ${NEVER_CALLED("dir")}`);
+  // Open enquiries still waiting for their name or email (they also appear, labelled, in every other list).
+  if (filters.view === "incomplete") add(`dir.incomplete and dir.status not in ('won', 'lost')`);
   if (filters.view === "mine") add(`dir.assigned_to = $#::uuid`, userId);
   if (filters.view === "unassigned") add(`dir.assigned_to is null and dir.status not in ('won', 'lost')`);
   // Open leads whose latest call result is No answer and that have no pending follow-up (the Home group of the same name).
@@ -505,7 +517,7 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
   // "No next step": open, completed enquiries with nothing scheduled that went quiet (last touch over 24h ago, or never
   // called although they have moved past New). The Today group of the same name; No answer leads have their own group.
   if (filters.view === "no_next_step") {
-    add(`${NOT_POOL} and dir.status not in ('won', 'lost') and dir.form_status = 'complete' and dir.next_follow_up_at is null
+    add(`${NOT_POOL} and dir.status not in ('won', 'lost') and dir.next_follow_up_at is null
       and ((dir.last_contacted_at is not null and dir.last_contacted_at < now() - interval '24 hours') or (dir.last_contacted_at is null and dir.status <> 'new'))
       and coalesce((select a.activity_type::text from lead_activities a
            where a.lead_id = dir.id and a.activity_type in ('no_answer', 'spoke_to_prospect', 'call_back_requested', 'contact_other')
@@ -516,7 +528,6 @@ export function leadQuerySql(filters: Required<LeadFilters>, userId: string, off
   // Narrows within what the viewer may already see (access is decided per row above); never widens it.
   if (filters.team) add(`dir.team_id = $#`, filters.team);
   if (filters.stage) add(`dir.stage_key = $#`, filters.stage);
-  if (filters.quality) add(`${NOT_POOL} and dir.lead_quality = $#::lead_quality`, filters.quality);
   if (filters.assigned) add(`${NOT_POOL} and dir.assigned_to = $#::uuid`, filters.assigned);
   const fromBound = filters.from ? istDateBound(filters.from) : null;
   const toBound = filters.to ? istDateBound(filters.to, true) : null;
@@ -587,13 +598,16 @@ export type LeadActivity = {
 
 export type LeadFollowUp = {
   id: string;
-  /** follow_ups.updated_at as text (microseconds): the token a Done, Move or Undo must carry. */
+  /** follow_ups.updated_at as text (microseconds): the token a Done, Reschedule or Undo must carry. */
   version: string;
   due_at: string;
   note: string;
+  /** pending, completed or cancelled (a follow-up that fell due while the case was closed counts as cancelled). */
   status: string;
-  assigned_to: string;
+  /** Null while the case is back in the unclaimed queue: the next person to claim it gets the follow-up. */
+  assigned_to: string | null;
   completed_at: string | null;
+  cancelled_at: string | null;
 };
 
 export type TeamMember = { id: string; name: string; role: Role };
@@ -721,8 +735,11 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
          coalesce((
            select json_agg(f order by f.due_at asc)
            from (
-             select id::text, updated_at::text as version, due_at, note, status::text, assigned_to::text, completed_at
-             from follow_ups where lead_id = $1::uuid and exists (select 1 from one where access = 'full')
+             -- A follow-up whose time passed while the case was closed counts as cancelled (decision Q15).
+             select fu.id::text, fu.updated_at::text as version, fu.due_at, fu.note,
+               case when fu.status = 'pending' and one.status in ('won', 'lost') and fu.due_at <= now() then 'cancelled' else fu.status::text end as status,
+               fu.assigned_to::text, fu.completed_at, fu.cancelled_at
+             from follow_ups fu, one where fu.lead_id = $1::uuid and one.access = 'full'
            ) f
          ), '[]'::json) as follow_ups,
          coalesce((select json_agg(json_build_object('id', id::text, 'name', name) order by name) from profiles where exists (select 1 from one)), '[]'::json) as names,
@@ -748,8 +765,10 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
          (select json_build_object(
            'team', (select json_build_object('id', t.id, 'name', t.name) from teams t where t.id = one.team_id),
            'student_name', case when one.access in ('full', 'summary') then (select st.full_name from students st where st.id = one.student_id) end,
-           'stages', (select json_agg(json_build_object('key', ps.key, 'label', ps.label, 'phase', ps.phase::text, 'active', ps.active) order by ps.position)
+           'student_is_contact', coalesce((select sc.relationship = 'self' from student_contacts sc where sc.student_id = one.student_id and sc.contact_id = one.contact_id), true),
+           'stages', (select json_agg(json_build_object('key', ps.key, 'label', ps.label, 'phase', ps.phase::text, 'active', ps.active, 'system_role', ps.system_role) order by ps.position)
                       from pipeline_stages ps where ps.team_id = one.team_id),
+           'close_reasons', (select json_agg(r.reason order by r.position) from crm_close_reasons r where r.team_id = one.team_id and r.active),
            'contacts', case when one.access = 'full' then (
              select json_agg(json_build_object('id', c.id::text, 'name', c.full_name, 'phone', c.phone, 'email', c.email,
                'relationship', sc.relationship, 'primary', c.id = one.contact_id) order by c.id = one.contact_id desc, sc.created_at)
@@ -759,15 +778,14 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
              from (
                select id::text, site, form_id, intent, submitted_at, outcome, contact_name, contact_phone, contact_email, student_name, channel,
                  (select p.name from profiles p where p.id = submissions.entered_by) as entered_by_name,
-                 relationship, program_label, intake, message, preferred_time, consent, page_url, referrer, cta, utm_source, utm_medium,
+                 relationship, program_label, intake, message, preferred_time, consent, consent_text_version, page_url, referrer, cta, utm_source, utm_medium,
                  utm_campaign, utm_content, utm_term, utm_id, gclid, gbraid, wbraid, fbclid
                from submissions where lead_id = one.id order by submitted_at desc limit 50
              ) sub) end,
            -- Raised by this case's submissions, or by a later submission that clashed with this case's contact. The other
            -- person is named only when the viewer may open one of their cases in full (never across teams).
            'conflicts', case when one.access = 'full' then (
-             select json_agg(json_build_object('id', cc.id::text, 'reason', cc.reason, 'status', cc.status, 'created_at', cc.created_at,
-               'own', exists (select 1 from submissions s2 where s2.id = cc.submission_id and s2.lead_id = one.id),
+             select json_agg(json_build_object('id', cc.id::text, 'reason', cc.reason, 'created_at', cc.created_at,
                'other_name', case when ol.id is not null then oc.full_name end, 'other_lead_id', ol.id::text) order by cc.created_at desc)
              from contact_conflicts cc
              join contacts oc on oc.id = case when cc.contact_id = one.contact_id then cc.other_contact_id else cc.contact_id end
@@ -827,8 +845,9 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
         due_at: text(row.due_at) ?? "",
         note: String(row.note ?? ""),
         status: String(row.status),
-        assigned_to: String(row.assigned_to),
+        assigned_to: nullableText(row.assigned_to),
         completed_at: text(row.completed_at),
+        cancelled_at: text(row.cancelled_at),
       })),
       names: members(payload?.names),
       team: asRecords(payload?.team)
@@ -864,9 +883,9 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
 }
 
 /**
- * Enquiries nobody has handled yet, for the Today badge: complete, still New and never called (the same rule as Today's
+ * Enquiries nobody has handled yet, for the Today badge: still at Not Contacted and never called (the same rule as Today's
  * "Not yet called"), among the cases this person may see at all (their own, unclaimed ones in their teams, and team cases
- * when they see the team). `overdue` counts those waiting more than 24 hours.
+ * when they see the team). `overdue` counts those waiting more than 24 hours, nights and weekends included (decision Q17).
  */
 export async function unhandledCounts(viewerId: string, workspace: Workspace): Promise<{ total: number; overdue: number }> {
   if (!/^[0-9a-f-]{36}$/i.test(viewerId)) return { total: 0, overdue: 0 };
@@ -874,9 +893,9 @@ export async function unhandledCounts(viewerId: string, workspace: Workspace): P
     const [row] = await query<{ total: number; overdue: number }>(
       `with ${viewerCte("$1", workspace)}, ${VIS_CTE}
        select count(*)::int as total,
-              count(*) filter (where coalesce(l.completed_at, l.created_at) < now() - interval '24 hours')::int as overdue
+              count(*) filter (where l.created_at < now() - interval '24 hours')::int as overdue
        from leads l join vis on vis.lead_id = l.id
-       where vis.access <> 'none' and l.status = 'new' and l.form_status = 'complete' and ${NEVER_CALLED("l")}`,
+       where vis.access <> 'none' and l.status = 'new' and ${NEVER_CALLED("l")}`,
       [viewerId],
     );
     return { total: row?.total ?? 0, overdue: row?.overdue ?? 0 };
@@ -887,7 +906,7 @@ export async function unhandledCounts(viewerId: string, workspace: Workspace): P
 
 /* Home ------------------------------------------------------------------------------------------------ */
 
-export type AttentionReason = "overdue" | "no_answer" | "uncontacted" | "due_today" | "no_next_step" | "incomplete";
+export type AttentionReason = "overdue" | "no_answer" | "uncontacted" | "due_today" | "no_next_step";
 
 export type AttentionItem = {
   reason: AttentionReason;
@@ -926,19 +945,16 @@ function attentionCtes({ now, end, assignee }: { now: string; end: string; assig
            where s.access <> 'pool' and s.last_contacted_at is not null and s.status not in ('won', 'lost') and last.activity_type = 'no_answer'
              and not exists (select 1 from follow_ups f where f.lead_id = s.id and f.status = 'pending')
          union all
-         select id, 3, coalesce(completed_at, created_at), null, null from scoped
-           where form_status = 'complete' and status = 'new' and ${NEVER_CALLED("scoped")}
+         select id, 3, created_at, null, null from scoped
+           where status = 'new' and ${NEVER_CALLED("scoped")}
          union all
          select lead_id, 4, due_at, due_at, note from follow where due_at >= ${now}::timestamptz and due_at < ${end}::timestamptz
          union all
          select s.id, 5, coalesce(s.last_contacted_at, s.created_at), null, null from scoped s
-           where s.access <> 'pool' and s.form_status = 'complete' and s.status not in ('won', 'lost')
+           where s.access <> 'pool' and s.status not in ('won', 'lost')
              and not exists (select 1 from follow_ups f where f.lead_id = s.id and f.status = 'pending')
              and ((s.last_contacted_at is not null and s.last_contacted_at < ${now}::timestamptz - interval '24 hours')
                or (s.last_contacted_at is null and s.status <> 'new'))
-         union all
-         select id, 6, created_at, null, null from scoped
-           where form_status = 'incomplete' and last_contacted_at is null and status not in ('won', 'lost')
        ),
        best as (
          select distinct on (lead_id) * from candidates order by lead_id, rank, sort_at
@@ -947,7 +963,7 @@ function attentionCtes({ now, end, assignee }: { now: string; end: string; assig
          select best.*, row_number() over (
            order by rank,
              case when rank in (1, 2, 4, 5) then sort_at end asc,
-             case when rank in (3, 6) then sort_at end desc
+             case when rank = 3 then sort_at end desc
          ) as position
          from best
        )`;
@@ -960,11 +976,10 @@ function attentionCtes({ now, end, assignee }: { now: string; end: string; assig
  *   1. Overdue follow-ups            — oldest due time first
  *   2. "No answer · no follow-up"    — open leads whose latest call result (among No answer, Spoke, Call back,
  *      Other) is No answer and that have no pending follow-up. Longest waiting first.
- *   3. Completed enquiries awaiting first contact (status New, never logged as contacted) — newest first.
+ *   3. Enquiries awaiting first contact (Not Contacted, never called), Incomplete ones included — newest first.
  *      Unclaimed ones appear at pool level for people who may only see the pool.
  *   4. Follow-ups due later today    — earliest due time first
- *   5. "No next step"                — open, completed enquiries with nothing scheduled that went quiet. Longest idle first.
- *   6. Incomplete enquiries never contacted, still open — newest first
+ *   5. "No next step"                — open enquiries with nothing scheduled that went quiet. Longest idle first.
  *
  * Only leads the viewer may see take part (team leads only with reports.team), so every count is a count of visible leads.
  */
@@ -976,8 +991,8 @@ export async function dashboardData(scope: "all" | "mine", viewerId: string, wor
     const [payload] = await query<{ snapshot: Record<string, unknown> }>(
       `with ${viewerCte("$4", workspace)}, ${VIS_CTE}, ${attentionCtes({ now: "$1", end: "$2", assignee: "$3" })}
        select json_build_object(
-         'newLeads', (select count(*)::int from scoped where status = 'new' and form_status = 'complete'),
-         'incomplete', (select count(*)::int from scoped where form_status = 'incomplete' and status not in ('won', 'lost')),
+         'newLeads', (select count(*)::int from scoped where status = 'new'),
+         'incomplete', (select count(*)::int from scoped where incomplete and status not in ('won', 'lost')),
          'dueToday', (select count(*)::int from follow where due_at < $2::timestamptz),
          'overdue', (select count(*)::int from follow where due_at < $1::timestamptz),
          'attentionTotal', (select count(*)::int from best),
@@ -995,7 +1010,7 @@ export async function dashboardData(scope: "all" | "mine", viewerId: string, wor
       [now.toISOString(), today.end.toISOString(), assignee, viewerId],
     );
     const snapshot = payload?.snapshot ?? {};
-    const reasons: Record<string, AttentionReason> = { "1": "overdue", "2": "no_answer", "3": "uncontacted", "4": "due_today", "5": "no_next_step", "6": "incomplete" };
+    const reasons: Record<string, AttentionReason> = { "1": "overdue", "2": "no_answer", "3": "uncontacted", "4": "due_today", "5": "no_next_step" };
     const counts = (snapshot.attentionCounts ?? {}) as Record<string, unknown>;
     return {
       error: "",
@@ -1013,10 +1028,9 @@ export async function dashboardData(scope: "all" | "mine", viewerId: string, wor
         uncontacted: countOf(counts["3"]),
         due_today: countOf(counts["4"]),
         no_next_step: countOf(counts["5"]),
-        incomplete: countOf(counts["6"]),
       } satisfies Record<AttentionReason, number>,
       attention: asRecords(snapshot.attention).map((item) => ({
-        reason: reasons[String(item.rank)] ?? "incomplete",
+        reason: reasons[String(item.rank)] ?? "no_next_step",
         dueAt: text(item.due_at),
         followUpNote: item.note == null || item.note === "" ? null : String(item.note),
         lead: listRow((item.lead ?? {}) as Record<string, unknown>),
@@ -1028,7 +1042,7 @@ export async function dashboardData(scope: "all" | "mine", viewerId: string, wor
       now: now.toISOString(),
       metrics: { newLeads: 0, incomplete: 0, dueToday: 0, overdue: 0 },
       attentionTotal: 0,
-      attentionCounts: { overdue: 0, no_answer: 0, uncontacted: 0, due_today: 0, no_next_step: 0, incomplete: 0 },
+      attentionCounts: { overdue: 0, no_answer: 0, uncontacted: 0, due_today: 0, no_next_step: 0 },
       attention: [] as AttentionItem[],
     };
   }
@@ -1119,7 +1133,7 @@ export async function followUpBoard(scope: "all" | "mine", viewerId: string, wor
        follow as (
          select af.*, vis.access, f.updated_at::text as version, lo.name as lead_owner_name, ld.updated_at::text as lead_version,
            (select ps.label from pipeline_stages ps where ps.team_id = ld.team_id and ps.key = ld.stage_key) as stage_label,
-           concat_ws(' · ', ld.program_label, ld.intake) as programme, ld.team_id, ld.stage_key
+           concat_ws(' · ', ld.program_label, to_char(ld.intake_month, 'Mon YYYY')) as programme, ld.team_id, ld.stage_key
          from active_follow_ups af
          join vis on vis.lead_id = af.lead_id
          join follow_ups f on f.id = af.id
@@ -1142,7 +1156,7 @@ export async function followUpBoard(scope: "all" | "mine", viewerId: string, wor
              select f.id::text, f.lead_id::text, vis.access, f.due_at, case when vis.access = 'full' then f.note end as note, l.full_name,
                l.status::text as lead_status, p.name as assignee_name,
                (select ps.label from pipeline_stages ps where ps.team_id = l.team_id and ps.key = l.stage_key) as stage_label,
-               concat_ws(' · ', l.program_label, l.intake) as programme,
+               concat_ws(' · ', l.program_label, to_char(l.intake_month, 'Mon YYYY')) as programme,
                case when vis.access = 'full' then l.whatsapp_number end as whatsapp_number, f.completed_at,
                case when vis.access = 'full' then f.updated_at::text end as version, l.assigned_to::text as lead_assigned_to, lo.name as lead_owner_name
              from follow_ups f
@@ -1186,7 +1200,10 @@ export type Viewer = {
   permissions: PermissionKey[];
   /** EduVert teams the person works in; null with teams.all (every team). */
   teams: string[] | null;
-  /** The workspace (team) the person is working in now, and every team they may switch to, in display order. */
+  /**
+   * The workspace the person is working in now (a team, or "all" for both teams together), and every workspace they may
+   * switch to, in display order ("all" comes first for someone in more than one team).
+   */
   workspace: string | null;
   workspaces: string[];
 };
@@ -1199,7 +1216,10 @@ export async function loadViewer(userId: string): Promise<Viewer | null> {
        array(select e.key from crm_effective_permissions(p.id) e where e.granted) as permissions,
        crm_viewer_teams(p.id) as teams,
        crm_workspace(p.id) as workspace,
-       array(select t.id from teams t where crm_in_team(p.id, t.id) order by t.sort, t.id) as workspaces
+       array(select w from (
+         select 'all' as w, 0 as o where crm_team_count(p.id) > 1
+         union all select t.id, t.sort from teams t where crm_in_team(p.id, t.id)
+       ) x order by o, w) as workspaces
      from profiles p where p.id = $1::uuid and p.is_active`,
     [userId],
   );
@@ -1219,15 +1239,15 @@ export async function loadViewer(userId: string): Promise<Viewer | null> {
 
 /* Export and Insights ---------------------------------------------------------------------------------- */
 
-/** Leads the viewer may see, each at its access level. Refused without leads.export. */
+/** Every case the viewer may see, each at its access level, with no row limit (decision F13). Refused without leads.export. */
 export async function exportLeads(viewerId: string, workspace: Workspace) {
   const allowed = await query<{ ok: boolean }>(`select crm_perm($1::uuid, 'leads.export') as ok`, [viewerId]);
   if (!allowed[0]?.ok) throw new Error("Export not permitted.");
   const rows: LeadDirectoryRow[] = [];
-  for (let offset = 0; offset < 10000; offset += 500) {
+  for (let offset = 0; ; offset += 500) {
     const page = await query<Record<string, unknown>>(
       `with ${viewerCte("$1", workspace)}, ${DIR_CTE}
-       select ${directorySelect("dir")} from dir where dir.access <> 'none' order by dir.created_at desc limit 500 offset $2`,
+       select ${directorySelect("dir")} from dir where dir.access <> 'none' order by dir.created_at desc, dir.id limit 500 offset $2`,
       [viewerId, offset],
     );
     rows.push(...page.map(leadRow));
@@ -1242,8 +1262,20 @@ export async function stageLabels(): Promise<Map<string, string>> {
   return new Map(rows.map((row) => [`${row.team_id}:${row.key}`, row.label]));
 }
 
-/** Pipeline totals. "all" is the whole pipeline only with insights.team; otherwise it is the viewer's own leads. */
+/** Pipeline totals. "all" is the whole pipeline only with insights.team; otherwise it is the viewer's own cases. */
 export type CountRow = { key: string; label: string; total: number };
+export type MoneyTotals = {
+  /** Cases with an agreed fee in this group. */
+  cases: number;
+  /** Agreed fees less discounts. */
+  agreed: number;
+  /** Payments less refunds. */
+  received: number;
+  /** Still owed: the positive balances. */
+  outstanding: number;
+  /** Paid beyond the agreed fee: the negative balances. agreed - received = outstanding - overpaid. */
+  overpaid: number;
+};
 export type PipelineReport = {
   error: string;
   teamAllowed: boolean;
@@ -1252,72 +1284,117 @@ export type PipelineReport = {
   open: number;
   enrolled: number;
   closed: number;
+  /** Cases qualified now; a cleared qualification no longer counts (decision Q12). */
   qualified: number;
+  incomplete: number;
   stages: CountRow[];
   programmes: CountRow[];
   sources: CountRow[];
   campaigns: { campaign: string; total: number }[];
-  /** Fees in paise: agreed on cases, received (payments not voided), outstanding (positive balances only). */
-  fees: { cases: number; agreed: number; received: number; outstanding: number };
+  /** Money in paise. Active: open and enrolled cases with an agreed fee. Closed: lost or closed cases, kept apart (Q30). */
+  fees: { active: MoneyTotals; closed: MoneyTotals; noFee: { cases: number; received: number } };
 };
 
+const EMPTY_MONEY: MoneyTotals = { cases: 0, agreed: 0, received: 0, outstanding: 0, overpaid: 0 };
 const EMPTY_REPORT: Omit<PipelineReport, "error" | "teamAllowed"> = {
-  completed: 0, open: 0, enrolled: 0, closed: 0, qualified: 0, stages: [], programmes: [], sources: [], campaigns: [],
-  fees: { cases: 0, agreed: 0, received: 0, outstanding: 0 },
+  completed: 0, open: 0, enrolled: 0, closed: 0, qualified: 0, incomplete: 0, stages: [], programmes: [], sources: [], campaigns: [],
+  fees: { active: EMPTY_MONEY, closed: EMPTY_MONEY, noFee: { cases: 0, received: 0 } },
 };
+
+function moneyOf(value: unknown): MoneyTotals {
+  const record = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  return {
+    cases: countOf(record.cases),
+    agreed: countOf(record.agreed),
+    received: countOf(record.received),
+    outstanding: countOf(record.outstanding),
+    overpaid: countOf(record.overpaid),
+  };
+}
+
+export type ReportRange = { from: string; to: string };
 
 /**
- * Insights for the workspace: cases by the team's own stages, by programme and by source, and the fees ledger. Without
- * insights.team (or with "mine") only the person's own cases are counted. Nothing here is a sales metric.
+ * Insights for the workspace: cases by the team's own stages, by course or destination and by source, and the fees ledger.
+ * Without insights.team (or with "mine") only the person's own cases are counted. `range` (IST dates, either end optional)
+ * limits it to cases received in that period (decision D37).
+ *
+ * Money (decisions Q30, F12): the main figures cover open and enrolled cases that have an agreed fee, and always agree:
+ * agreed - received = outstanding - overpaid. Lost and closed cases are totalled separately, and payments on cases with no
+ * agreed fee yet are shown on their own until a fee is entered.
  */
-export async function pipelineReport(scope: "all" | "mine", viewerId: string, workspace: Workspace = null): Promise<PipelineReport> {
-  const params = [viewerId, scope === "all"];
+export async function pipelineReport(scope: "all" | "mine", viewerId: string, workspace: Workspace = null, range: Partial<ReportRange> = {}): Promise<PipelineReport> {
+  const from = range.from && /^\d{4}-\d{2}-\d{2}$/.test(range.from) ? istDateBound(range.from) : null;
+  const to = range.to && /^\d{4}-\d{2}-\d{2}$/.test(range.to) ? istDateBound(range.to, true) : null;
+  const params = [viewerId, scope === "all", from, to];
   const scoped = `scoped as (
          select l.* from leads l
          where exists (select 1 from v) and ((select teams from v) is null or l.team_id = any (coalesce((select teams from v), '{}'::text[])))
            and (($2::boolean and (select insights_team from v)) or l.assigned_to = (select id from v))
+           and ($3::timestamptz is null or l.created_at >= $3::timestamptz)
+           and ($4::timestamptz is null or l.created_at <= $4::timestamptz)
        )`;
+  const totals = (where: string) => `json_build_object(
+             'cases', (select count(*) from money where ${where}),
+             'agreed', (select coalesce(sum(agreed_paise - discounts_paise), 0) from money where ${where}),
+             'received', (select coalesce(sum(paid_paise - refunds_paise), 0) from money where ${where}),
+             'outstanding', (select coalesce(sum(greatest(balance, 0)), 0) from money where ${where}),
+             'overpaid', (select coalesce(sum(greatest(-balance, 0)), 0) from money where ${where}))`;
   try {
     const [rows, team] = await Promise.all([
-      query<{ report: Omit<PipelineReport, "error" | "teamAllowed"> }>(
+      query<{ report: Record<string, unknown> }>(
         `with ${viewerCte("$1", workspace)}, ${scoped},
-           paid as (select p.lead_id, sum(p.amount_paise) filter (where p.voided_at is null)::bigint as received
-                    from case_payments p where p.lead_id in (select id from scoped) group by p.lead_id),
-           fees as (select f.lead_id, f.agreed_paise, coalesce(paid.received, 0) as received
-                    from case_fees f left join paid on paid.lead_id = f.lead_id where f.lead_id in (select id from scoped))
+           money as (
+             select m.*, (m.agreed_paise - m.discounts_paise) - (m.paid_paise - m.refunds_paise) as balance
+             from case_money m where m.lead_id in (select id from scoped) and m.agreed_paise is not null
+           ),
+           unfeed as (select m.* from case_money m where m.lead_id in (select id from scoped) and m.agreed_paise is null and m.paid_paise > 0)
          select json_build_object(
            'completed', (select count(*) from scoped),
            'open', (select count(*) from scoped where status not in ('won', 'lost')),
            'enrolled', (select count(*) from scoped where status = 'won'),
            'closed', (select count(*) from scoped where status = 'lost'),
-           'qualified', (select count(*) from scoped where first_qualified_at is not null),
+           'qualified', (select count(*) from scoped where qualified_at is not null),
+           'incomplete', (select count(*) from scoped where incomplete and status not in ('won', 'lost')),
            'stages', coalesce((select json_agg(json_build_object('key', ps.key, 'label', ps.label, 'total', coalesce(x.total, 0)) order by ps.team_id, ps.position)
                from pipeline_stages ps
                left join (select team_id, stage_key, count(*)::int as total from scoped group by 1, 2) x on x.team_id = ps.team_id and x.stage_key = ps.key
-               where ps.active and ((select teams from v) is null or ps.team_id = any (coalesce((select teams from v), '{}'::text[])))), '[]'::json),
+               where (ps.active or x.total > 0) and ((select teams from v) is null or ps.team_id = any (coalesce((select teams from v), '{}'::text[])))), '[]'::json),
+           -- Each course or destination asked about counts once per case (a Study Abroad case may list several countries).
            'programmes', coalesce((select json_agg(json_build_object('key', k, 'label', label, 'total', total) order by total desc, label)
-               from (select coalesce(program, '') as k, coalesce(nullif(program_label, ''), 'Not chosen yet') as label, count(*)::int as total
-                     from scoped group by 1, 2 order by 3 desc limit 12) p), '[]'::json),
+               from (select coalesce(e->>'slug', '') as k, coalesce(e->>'label', 'Not chosen yet') as label, count(*)::int as total
+                     from scoped left join lateral jsonb_array_elements(case when jsonb_array_length(scoped.programmes) = 0 then '[null]'::jsonb else scoped.programmes end) e on true
+                     group by 1, 2 order by 3 desc limit 12) p), '[]'::json),
            'sources', coalesce((select json_agg(json_build_object('key', k, 'label', k, 'total', total) order by total desc, k)
                from (select coalesce(nullif(s.channel, 'website'), nullif(l.utm_source, ''), 'website (no UTM)') as k, count(*)::int as total
                      from scoped l left join submissions s on s.id = l.submission_id group by 1 order by 2 desc limit 10) q), '[]'::json),
            'campaigns', coalesce((select json_agg(json_build_object('campaign', campaign, 'total', total) order by total desc, campaign)
                from (select coalesce(nullif(utm_campaign, ''), 'Not captured') as campaign, count(*)::int as total from scoped group by 1 order by 2 desc limit 8) c), '[]'::json),
            'fees', json_build_object(
-             'cases', (select count(*) from fees),
-             'agreed', (select coalesce(sum(agreed_paise), 0) from fees),
-             'received', (select coalesce(sum(received), 0) from paid),
-             'outstanding', (select coalesce(sum(greatest(agreed_paise - received, 0)), 0) from fees))
+             'active', ${totals("status <> 'lost'")},
+             'closed', ${totals("status = 'lost'")},
+             'noFee', json_build_object('cases', (select count(*) from unfeed), 'received', (select coalesce(sum(paid_paise - refunds_paise), 0) from unfeed)))
          ) as report`,
         params,
       ),
       query<{ ok: boolean }>(`select crm_perm($1::uuid, 'insights.team') as ok`, [viewerId]),
     ]);
-    const report = rows[0]?.report ?? EMPTY_REPORT;
-    const fees = report.fees ?? EMPTY_REPORT.fees;
+    const report = rows[0]?.report ?? {};
+    const fees = (report.fees ?? {}) as Record<string, unknown>;
+    const noFee = (fees.noFee ?? {}) as Record<string, unknown>;
+    const list = (value: unknown) => asRecords(value).map((row) => ({ key: String(row.key ?? ""), label: String(row.label ?? ""), total: countOf(row.total) }));
     return {
-      ...report,
-      fees: { cases: Number(fees.cases), agreed: Number(fees.agreed), received: Number(fees.received), outstanding: Number(fees.outstanding) },
+      completed: countOf(report.completed),
+      open: countOf(report.open),
+      enrolled: countOf(report.enrolled),
+      closed: countOf(report.closed),
+      qualified: countOf(report.qualified),
+      incomplete: countOf(report.incomplete),
+      stages: list(report.stages),
+      programmes: list(report.programmes),
+      sources: list(report.sources),
+      campaigns: asRecords(report.campaigns).map((row) => ({ campaign: String(row.campaign ?? ""), total: countOf(row.total) })),
+      fees: { active: moneyOf(fees.active), closed: moneyOf(fees.closed), noFee: { cases: countOf(noFee.cases), received: countOf(noFee.received) } },
       error: "",
       teamAllowed: team[0]?.ok === true,
     };

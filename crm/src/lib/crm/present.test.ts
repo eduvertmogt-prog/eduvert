@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contactState, dueByToday, dueLabel, dueSentence, dueShort, followUpPresets, istDayOffset, istLocalInput, relativeAge } from "./present.ts";
+import { dueByToday, dueLabel, dueSentence, dueShort, followUpPresets, istDayOffset, istLocalInput, relativeAge } from "./present.ts";
 import { formatIst, istClock, istDay, istLocalToUtc } from "./time.ts";
 
 // 11 Nov 2026, 10:00 IST
@@ -31,15 +31,6 @@ test("due labels flag overdue, today and tomorrow", () => {
   assert.equal(dueLabel("2026-11-11T09:30:00.000Z", now).tone, "warn");
   assert.match(dueLabel("2026-11-11T09:30:00.000Z", now).text, /^Today /);
   assert.match(dueLabel("2026-11-12T05:30:00.000Z", now).text, /^Tomorrow /);
-});
-
-test("contact state prefers a real conversation over an attempt", () => {
-  const base = { form_status: "complete" as const, last_contacted_at: null, reached_at: null, status: "new" };
-  assert.deepEqual(contactState(base, now), { text: "Not contacted", tone: "warn" });
-  assert.equal(contactState({ ...base, form_status: "incomplete" }, now).text, "Form incomplete");
-  assert.equal(contactState({ ...base, last_contacted_at: "2026-11-11T02:30:00.000Z" }, now).text, "Tried 2h ago");
-  assert.equal(contactState({ ...base, last_contacted_at: "2026-11-11T02:30:00.000Z", reached_at: "2026-11-10T04:30:00.000Z" }, now).tone, "ok");
-  assert.equal(contactState({ ...base, status: "lost" }, now).text, "Closed");
 });
 
 test("IST datetime inputs round-trip through the server parser", () => {

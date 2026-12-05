@@ -17,8 +17,7 @@ Create `.env.local` (gitignored):
 DATABASE_URL=postgresql://eduvert:eduvert@127.0.0.1:54330/eduvert_crm_dev
 BETTER_AUTH_URL=http://localhost:3100
 BETTER_AUTH_SECRET=<openssl rand -base64 36>
-GOOGLE_CLIENT_ID=000000000000-eduvertlocaltest.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=local-placeholder-not-a-google-secret
+EMAIL_PROVIDER=capture
 EDUVERT_LOCAL_TEST_AUTH=true
 ```
 
@@ -33,11 +32,12 @@ CRM_ROLES_TEST_DATABASE_URL=postgresql://eduvert:eduvert@127.0.0.1:54330/eduvert
 
 - **Database driver:** a database on localhost or 127.0.0.1 is reached with node-postgres. Every other host uses the Neon
   drivers (`src/lib/db/local.ts`, `src/lib/db/client.ts`, `src/lib/auth/server.ts`).
-- **Test identities:** fictional staff on the reserved `.test` domain sign in without Google, through
+- **Test identities:** fictional staff on the reserved `.test` domain sign in without a password, through
   `POST /api/auth/local-test/sign-in`. The route and the login panel exist only when **all** of these hold:
   `EDUVERT_LOCAL_TEST_AUTH=true`, not a production build, not a hosted preview, a local database, and a localhost
   `BETTER_AUTH_URL`. The session still goes through the CRM's session hook, so only active CRM members can sign in.
-- **Google sign-in:** the placeholder client lets the CRM start, but Google sign-in itself cannot work locally.
+- **Email:** with `EMAIL_PROVIDER=capture`, invitation and reset emails are kept in the `mail_capture` table instead of
+  being sent (allowed only for a localhost or staging CRM).
 
 ## Keep the dev server on this machine
 

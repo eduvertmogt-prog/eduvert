@@ -14,7 +14,10 @@ insert into profiles (id, name, email, crm_role) values
   ('00000000-0000-4000-8000-000000000004', 'Sami Manager', 'sa.manager@eduvert.test', 'sales_manager'),
   ('00000000-0000-4000-8000-000000000005', 'Sara Counsellor', 'sa.counsellor@eduvert.test', 'sales_associate');
 
+-- Every active person has at least one workspace (decision Q06); the Founder is in both.
 insert into profile_teams (profile_id, team_id) values
+  ('00000000-0000-4000-8000-000000000001', 'dm'),
+  ('00000000-0000-4000-8000-000000000001', 'sa'),
   ('00000000-0000-4000-8000-000000000002', 'dm'),
   ('00000000-0000-4000-8000-000000000003', 'dm'),
   ('00000000-0000-4000-8000-000000000004', 'sa'),

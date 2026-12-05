@@ -10,11 +10,12 @@ const ATTRIBUTION_KEYS = ["page_url", "referrer", "cta", "utm_source", "utm_medi
 const RELATIONSHIPS = ["parent", "guardian", "sibling", "other"] as const;
 
 /**
- * `hold`: the request is a genuine submission (right site, a submission ID) whose details need correcting; the CRM keeps it
- * in the correction queue. Without `hold`, the request itself cannot be processed and is refused.
+ * `hold`: the request is a genuine submission for this site whose details need correcting; the CRM keeps it in Needs
+ * correction (a bad or missing submission ID included: the intake gives it a stable one). Without `hold`, the request is not
+ * a submission for this site at all and is refused.
  */
 type Result = { ok: true; value: SubmissionInput } | { ok: false; field: string; hold: boolean };
-const HARD = new Set(["body", "site", "submissionId"]);
+const HARD = new Set(["body", "site"]);
 
 const str = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const record = (value: unknown) => (value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
@@ -44,15 +45,16 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
   const contact = record(body.contact);
   if (!contact) return { ok: false, field: "contact" };
   const name = str(contact.name).replace(/\s+/g, " ");
-  if (name.length < 1 || name.length > 120) return { ok: false, field: "contact.name" };
-  // A phone, a valid email, or both. A phone that was typed must be valid, so a wrong number is never silently dropped.
+  if (name.length > 120) return { ok: false, field: "contact.name" };
+  // An Indian mobile number always (Q20). Without the name or the email the enquiry is saved as Incomplete (F18); a detail
+  // that was typed must be valid, so a wrong value is never silently dropped.
   const phoneRaw = str(contact.phone);
-  const phone = phoneRaw ? normalisePhone(phoneRaw) : null;
-  if (phoneRaw && !phone) return { ok: false, field: "contact.phone" };
+  if (!phoneRaw) return { ok: false, field: "contact.phone_missing" };
+  const phone = normalisePhone(phoneRaw);
+  if (!phone) return { ok: false, field: "contact.phone" };
   const emailRaw = str(contact.email);
   const email = emailRaw ? normaliseEmail(emailRaw) : null;
   if (emailRaw && !email) return { ok: false, field: "contact.email" };
-  if (!phone && !email) return { ok: false, field: "contact.phone_or_email" };
 
   let student: SubmissionInput["student"] = null;
   if (body.student != null) {
@@ -79,8 +81,6 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
   if (message.length > 2000) return { ok: false, field: "message" };
   const preferredTime = str(body.preferredTime);
   if (preferredTime.length > 40) return { ok: false, field: "preferredTime" };
-  const liveClassSessionId = str(body.liveClassSessionId);
-  if (liveClassSessionId && !UUID.test(liveClassSessionId)) return { ok: false, field: "liveClassSessionId" };
 
   const attribution: NonNullable<SubmissionInput["attribution"]> = {};
   const a = body.attribution == null ? {} : record(body.attribution);
@@ -113,13 +113,12 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
       formVersion: formVersion || undefined,
       intent,
       submittedAt: new Date(at).toISOString(),
-      contact: { name, phone, email },
+      contact: { name: name || null, phone, email },
       student,
       program,
       intake: intake || null,
       message: message || null,
       preferredTime: preferredTime || null,
-      liveClassSessionId: liveClassSessionId || null,
       attribution,
       consent,
       client,

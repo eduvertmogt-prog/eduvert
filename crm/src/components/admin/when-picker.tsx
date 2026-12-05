@@ -3,7 +3,7 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
 import { fieldClass } from "@/components/admin/field";
-import { followUpPresets, type FollowPreset } from "@/lib/crm/present";
+import { followUpPresets, isPastIst, istNowLocal, type FollowPreset } from "@/lib/crm/present";
 import { nextWorkingDayDefault } from "@/lib/crm/rules";
 
 /** Quick IST presets with the next working day first. Computed when a sheet opens: the clock moves between page render and tap. */
@@ -21,6 +21,8 @@ export function useWhenPresets(): FollowPreset[] {
 
 export type WhenState = { choice: string; custom: string };
 
+export { isPastIst, istNowLocal };
+
 /** The IST "YYYY-MM-DDTHH:mm" the follow-up actions accept, or "" when nothing is chosen. */
 export function whenValue(presets: FollowPreset[], state: WhenState): string {
   if (state.choice === "custom") return state.custom;
@@ -29,7 +31,8 @@ export function whenValue(presets: FollowPreset[], state: WhenState): string {
 
 /**
  * Follow-up time picker. `removable` adds a "No follow-up" choice (call back, other results); without it a time is required
- * (No answer, Schedule, Move). The parent owns the state so it can be kept as a draft.
+ * (No answer, Schedule, Reschedule). Quick choices may fall on a Sunday; a time in the past is refused (decision D23). The
+ * parent owns the state so it can be kept as a draft.
  */
 export function WhenPicker({
   presets,
@@ -71,6 +74,7 @@ export function WhenPicker({
         <input
           type="datetime-local"
           aria-label="Follow-up date and time, India Standard Time"
+          min={istNowLocal()}
           value={state.custom}
           required
           aria-invalid={error ? true : undefined}

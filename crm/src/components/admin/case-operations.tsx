@@ -6,12 +6,12 @@ import { Button } from "@/components/admin/button";
 import { Field, InputField, selectClass } from "@/components/admin/field";
 import { Sheet } from "@/components/admin/sheet";
 import { useToast } from "@/components/admin/toast";
-import { placeInBatch, recordCasePayment, setCaseFee, voidCasePayment, type ActionResult } from "@/lib/crm/actions";
+import { correctCasePayment, recordAdjustment, recordCasePayment, setCaseFee, voidAdjustment, voidCasePayment, type ActionResult } from "@/lib/crm/actions";
 import { formatInr } from "@/lib/crm/labels";
 import { istTodayDate } from "@/lib/crm/present";
-import { programmeFor } from "@/lib/crm/programmes";
 import { formatIst } from "@/lib/crm/time";
-import type { CaseOperations, CasePayment } from "@/lib/db/operations";
+import { PAYMENT_KINDS, paymentKindLabel } from "@/lib/crm/payment";
+import type { CaseAdjustment, CaseOperations, CasePayment } from "@/lib/db/operations";
 
 const rupees = (paise: number) => formatInr(paise / 100);
 const GONE: ActionResult = { ok: false, error: "Connection lost. Nothing was saved; try again." };
@@ -32,7 +32,7 @@ function useSubmit() {
 function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="crm-sec border-b border-line px-4 pb-4 lg:px-0 lg:pb-6">
-      <div className="flex min-h-10 items-center justify-between gap-2">
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-2">
         <h2 className="t-section text-ink">{title}</h2>
         {aside}
       </div>
@@ -50,16 +50,19 @@ function Alert({ text }: { text: string }) {
 }
 
 /**
- * The agreed fee, every payment received (deposits and instalments) and the balance. Payments are never edited or
- * deleted; a mistake is voided with a reason and stays visible. Recording money does not change the case's stage.
+ * The agreed fee (₹0 or more), the Token Deposit and the Complete Payment (one of each), refunds and discounts, and the
+ * balance (decisions Q27, Q28, D55). A payment is corrected, never entered twice, and every correction is kept; only a
+ * Manager or Founder voids one, with a reason. Recording money never changes the case's stage.
  */
-export function FeesBlock({ leadId, ops, canEdit }: { leadId: string; ops: CaseOperations; canEdit: boolean }) {
+export function FeesBlock({ leadId, ops, canEdit, canVoid }: { leadId: string; ops: CaseOperations; canEdit: boolean; canVoid: boolean }) {
   const submit = useSubmit();
   const [editingFee, setEditingFee] = useState(false);
-  const [recording, setRecording] = useState(false);
+  const [recording, setRecording] = useState<null | "payment" | "adjustment">(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const balance = ops.balancePaise;
+  const live = ops.payments.filter((payment) => payment.voidedAt == null);
+  const freeKinds = PAYMENT_KINDS.filter((kind) => !live.some((payment) => payment.kind === kind.value));
 
   async function saveFee(form: HTMLFormElement) {
     setBusy(true);
@@ -78,31 +81,42 @@ export function FeesBlock({ leadId, ops, canEdit }: { leadId: string; ops: CaseO
       title="Fees"
       aside={
         canEdit ? (
-          <Button variant="secondary" size="s" onClick={() => setRecording(true)} data-testid="record-payment">
-            Record payment
-          </Button>
+          <div className="flex flex-wrap gap-1">
+            {freeKinds.length ? (
+              <Button variant="secondary" size="s" onClick={() => setRecording("payment")} data-testid="record-payment">
+                Record payment
+              </Button>
+            ) : null}
+            <Button variant="quiet" size="s" onClick={() => setRecording("adjustment")} data-testid="record-adjustment">
+              Refund or discount
+            </Button>
+          </div>
         ) : null
       }
     >
-      <dl className="grid grid-cols-3 gap-2 rounded-lg border border-line p-3" data-testid="fee-summary">
+      <dl className="grid grid-cols-2 gap-2 rounded-lg border border-line p-3 sm:grid-cols-4" data-testid="fee-summary">
         <div>
           <dt className="text-[12px] leading-4 text-ink-3">Agreed</dt>
           <dd className="text-[15px] leading-5 font-semibold text-ink tabular-nums">{ops.fee ? rupees(ops.fee.agreedPaise) : "Not set"}</dd>
         </div>
         <div>
-          <dt className="text-[12px] leading-4 text-ink-3">Received</dt>
-          <dd className="text-[15px] leading-5 font-semibold text-ink tabular-nums">{rupees(ops.receivedPaise)}</dd>
+          <dt className="text-[12px] leading-4 text-ink-3">Discounts</dt>
+          <dd className="text-[15px] leading-5 font-semibold text-ink tabular-nums">{rupees(ops.discountsPaise)}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] leading-4 text-ink-3">Paid less refunds</dt>
+          <dd className="text-[15px] leading-5 font-semibold text-ink tabular-nums">{rupees(ops.paidPaise - ops.refundsPaise)}</dd>
         </div>
         <div>
           <dt className="text-[12px] leading-4 text-ink-3">{balance != null && balance < 0 ? "Overpaid" : "Balance"}</dt>
           <dd className={`text-[15px] leading-5 font-semibold tabular-nums ${balance == null ? "text-ink-3" : balance > 0 ? "text-warn" : "text-ok"}`} data-testid="fee-balance">
-            {balance == null ? "—" : balance === 0 ? "Paid in full" : rupees(Math.abs(balance))}
+            {balance == null ? "No agreed fee" : balance === 0 ? "Paid in full" : rupees(Math.abs(balance))}
           </dd>
         </div>
       </dl>
       {ops.fee ? (
         <p className="mt-1 text-[12px] leading-4 text-ink-3">
-          Agreed fee set by {ops.fee.setBy ?? "a teammate"}, {formatIst(ops.fee.setAt)}
+          Agreed fee {ops.fee.agreedPaise === 0 ? "(a free place) " : ""}set by {ops.fee.setBy ?? "a teammate"}, {formatIst(ops.fee.setAt)}. Every change is in the timeline.
         </p>
       ) : null}
 
@@ -115,7 +129,16 @@ export function FeesBlock({ leadId, ops, canEdit }: { leadId: string; ops: CaseO
               void saveFee(event.currentTarget);
             }}
           >
-            <InputField name="agreed" label="Agreed fee" prefix="₹" inputMode="decimal" defaultValue={ops.fee ? String(ops.fee.agreedPaise / 100) : ""} hint="What the family agreed to pay EduVert for this case." required autoComplete="off" />
+            <InputField
+              name="agreed"
+              label="Agreed fee"
+              prefix="₹"
+              inputMode="decimal"
+              defaultValue={ops.fee ? String(ops.fee.agreedPaise / 100) : ""}
+              hint="What the family agreed to pay EduVert for this case. Enter 0 for a free place."
+              required
+              autoComplete="off"
+            />
             <div className="flex gap-2">
               <Button type="submit" variant="primary" pending={busy}>
                 Save fee
@@ -135,71 +158,187 @@ export function FeesBlock({ leadId, ops, canEdit }: { leadId: string; ops: CaseO
       ) : null}
       <Alert text={error} />
 
-      {ops.payments.length ? (
+      {ops.payments.length || ops.adjustments.length ? (
         <ul className="mt-3 grid divide-y divide-line border-y border-line" data-testid="payment-ledger">
           {ops.payments.map((payment) => (
-            <PaymentRow key={payment.id} payment={payment} canEdit={canEdit} />
+            <PaymentRow key={payment.id} payment={payment} canEdit={canEdit} canVoid={canVoid} />
+          ))}
+          {ops.adjustments.map((adjustment) => (
+            <AdjustmentRow key={adjustment.id} adjustment={adjustment} canVoid={canVoid} />
           ))}
         </ul>
       ) : (
         <p className="mt-3 text-[13px] leading-[18px] text-ink-3">No payments recorded.</p>
       )}
 
-      {recording ? <PaymentSheet leadId={leadId} onClose={() => setRecording(false)} /> : null}
+      {recording === "payment" ? <PaymentSheet leadId={leadId} kinds={freeKinds.map((kind) => kind.value)} onClose={() => setRecording(null)} /> : null}
+      {recording === "adjustment" ? <AdjustmentSheet leadId={leadId} onClose={() => setRecording(null)} /> : null}
     </Section>
   );
 }
 
-function PaymentRow({ payment, canEdit }: { payment: CasePayment; canEdit: boolean }) {
+function changeText(values: Record<string, unknown>): string {
+  const amount = Number(values.amount_paise);
+  return [paymentKindLabel(String(values.kind ?? "")), Number.isFinite(amount) ? rupees(amount) : null, values.paid_on ? String(values.paid_on) : null, values.reference ? `Ref ${values.reference}` : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function PaymentRow({ payment, canEdit, canVoid }: { payment: CasePayment; canEdit: boolean; canVoid: boolean }) {
   const submit = useSubmit();
-  const [voiding, setVoiding] = useState(false);
+  const [mode, setMode] = useState<null | "void" | "correct">(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const voided = payment.voidedAt != null;
 
-  async function voidIt(form: HTMLFormElement) {
+  async function run(action: (data: FormData) => Promise<ActionResult>, form: HTMLFormElement) {
     setBusy(true);
     setError("");
     const data = new FormData(form);
     data.set("paymentId", payment.id);
-    const result = await submit(voidCasePayment, data);
+    data.set("version", payment.version);
+    const result = await submit(action, data);
     setBusy(false);
     if (!result.ok) return setError(result.error);
-    setVoiding(false);
+    setMode(null);
   }
 
   return (
     <li className="grid gap-1 py-2" data-testid="payment-row">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className={`text-[14px] leading-5 ${voided ? "text-ink-3 line-through" : "text-ink"}`}>
+          <span className="font-semibold tabular-nums">{rupees(payment.amountPaise)}</span> · {paymentKindLabel(payment.kind)} · {formatIst(payment.paidOn, false)}
+        </p>
+        {!voided && !mode ? (
+          <span className="flex gap-1">
+            {canEdit ? (
+              <Button variant="quiet" size="s" onClick={() => setMode("correct")}>
+                Correct…
+              </Button>
+            ) : null}
+            {canVoid ? (
+              <Button variant="quiet" size="s" onClick={() => setMode("void")}>
+                Void…
+              </Button>
+            ) : null}
+          </span>
+        ) : null}
+      </div>
+      <p className="text-[12px] leading-4 text-ink-3">
+        {payment.reference ? `Ref ${payment.reference} · ` : ""}recorded by {payment.recordedBy ?? "a teammate"}, {formatIst(payment.recordedAt)}
+      </p>
+      {payment.changes.map((change, index) => (
+        <p key={index} className="text-[12px] leading-4 text-ink-3">
+          Corrected by {change.changedBy ?? "a teammate"}, {formatIst(change.changedAt)}: was {changeText(change.old)}; now {changeText(change.new)}
+        </p>
+      ))}
+      {voided ? (
+        <p className="text-[12px] leading-4 text-danger">
+          Voided by {payment.voidedBy ?? "a teammate"}, {formatIst(payment.voidedAt)}: {payment.voidReason}
+        </p>
+      ) : null}
+      {mode === "void" ? (
+        <form
+          className="grid gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(voidCasePayment, event.currentTarget);
+          }}
+        >
+          <InputField name="reason" label="Why void it?" hint="For example: entered on the wrong case. The payment stays in the ledger." required minLength={3} maxLength={300} />
+          <div className="flex gap-2">
+            <Button type="submit" variant="danger" pending={busy}>
+              Void payment
+            </Button>
+            <Button variant="quiet" onClick={() => setMode(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {mode === "correct" ? (
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void run(correctCasePayment, event.currentTarget);
+          }}
+        >
+          <Field label="Type">
+            {(control) => (
+              <select name="kind" defaultValue={payment.kind} className={selectClass} {...control}>
+                {PAYMENT_KINDS.map((kind) => (
+                  <option key={kind.value} value={kind.value}>
+                    {kind.label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <InputField name="amount" label="Amount received" prefix="₹" inputMode="decimal" defaultValue={String(payment.amountPaise / 100)} required autoComplete="off" />
+          <InputField name="paidOn" type="date" label="Paid on" max={istTodayDate(new Date())} defaultValue={payment.paidOn.slice(0, 10)} required />
+          <InputField name="reference" label="UTR or reference" hint="Optional. Must not be on another payment." defaultValue={payment.reference ?? ""} maxLength={80} autoComplete="off" spellCheck={false} />
+          <div className="flex gap-2">
+            <Button type="submit" variant="primary" pending={busy}>
+              Save correction
+            </Button>
+            <Button variant="quiet" onClick={() => setMode(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      <Alert text={error} />
+    </li>
+  );
+}
+
+function AdjustmentRow({ adjustment, canVoid }: { adjustment: CaseAdjustment; canVoid: boolean }) {
+  const submit = useSubmit();
+  const [voiding, setVoiding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const voided = adjustment.voidedAt != null;
+  return (
+    <li className="grid gap-1 py-2" data-testid="adjustment-row">
       <div className="flex items-baseline justify-between gap-2">
         <p className={`text-[14px] leading-5 ${voided ? "text-ink-3 line-through" : "text-ink"}`}>
-          <span className="font-semibold tabular-nums">{rupees(payment.amountPaise)}</span> · {payment.kind === "deposit" ? "Deposit" : "Instalment"} · {formatIst(payment.paidOn, false)}
+          <span className="font-semibold tabular-nums">{rupees(adjustment.amountPaise)}</span> · {adjustment.kind === "refund" ? "Refund" : "Discount"} ·{" "}
+          {formatIst(adjustment.onDate, false)}
         </p>
-        {canEdit && !voided && !voiding ? (
+        {canVoid && !voided && !voiding ? (
           <Button variant="quiet" size="s" onClick={() => setVoiding(true)}>
             Void…
           </Button>
         ) : null}
       </div>
       <p className="text-[12px] leading-4 text-ink-3">
-        {payment.reference ? `Ref ${payment.reference} · ` : ""}recorded by {payment.recordedBy ?? "a teammate"}, {formatIst(payment.recordedAt)}
+        {adjustment.note} · recorded by {adjustment.recordedBy ?? "a teammate"}, {formatIst(adjustment.recordedAt)}
       </p>
       {voided ? (
         <p className="text-[12px] leading-4 text-danger">
-          Voided by {payment.voidedBy ?? "a teammate"}, {formatIst(payment.voidedAt)}: {payment.voidReason}
+          Voided by {adjustment.voidedBy ?? "a teammate"}, {formatIst(adjustment.voidedAt)}: {adjustment.voidReason}
         </p>
       ) : null}
       {voiding ? (
         <form
           className="grid gap-2"
-          onSubmit={(event) => {
+          onSubmit={async (event) => {
             event.preventDefault();
-            void voidIt(event.currentTarget);
+            setBusy(true);
+            setError("");
+            const data = new FormData(event.currentTarget);
+            data.set("adjustmentId", adjustment.id);
+            const result = await submit(voidAdjustment, data);
+            setBusy(false);
+            if (!result.ok) return setError(result.error);
+            setVoiding(false);
           }}
         >
-          <InputField name="reason" label="Why void it?" hint="For example: entered twice, wrong amount. The payment stays in the ledger." required minLength={3} maxLength={300} />
+          <InputField name="reason" label="Why void it?" required minLength={3} maxLength={300} />
           <div className="flex gap-2">
             <Button type="submit" variant="danger" pending={busy}>
-              Void payment
+              Void
             </Button>
             <Button variant="quiet" onClick={() => setVoiding(false)}>
               Cancel
@@ -212,12 +351,12 @@ function PaymentRow({ payment, canEdit }: { payment: CasePayment; canEdit: boole
   );
 }
 
-function PaymentSheet({ leadId, onClose }: { leadId: string; onClose: () => void }) {
+function PaymentSheet({ leadId, kinds, onClose }: { leadId: string; kinds: string[]; onClose: () => void }) {
   const submit = useSubmit();
-  // One ID per payment being entered: pressing Save again cannot record it twice.
+  // One ID per payment being entered: pressing Save again, or retrying after a lost connection, cannot record it twice.
   const paymentId = useRef<string>(crypto.randomUUID());
   const today = istTodayDate(new Date());
-  const [kind, setKind] = useState("deposit");
+  const [kind, setKind] = useState(kinds[0] ?? "token_deposit");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -237,7 +376,7 @@ function PaymentSheet({ leadId, onClose }: { leadId: string; onClose: () => void
   return (
     <Sheet
       title="Record payment"
-      subtitle="Money received for this case. It does not change the stage."
+      subtitle="Money received for this case. One Token Deposit and one Complete Payment; it never changes the stage."
       open
       onClose={onClose}
       footer={
@@ -257,125 +396,70 @@ function PaymentSheet({ leadId, onClose }: { leadId: string; onClose: () => void
         <Field label="Type">
           {(control) => (
             <select value={kind} onChange={(event) => setKind(event.currentTarget.value)} className={selectClass} {...control}>
-              <option value="deposit">Deposit</option>
-              <option value="instalment">Instalment</option>
+              {PAYMENT_KINDS.filter((item) => kinds.includes(item.value)).map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
             </select>
           )}
         </Field>
         <InputField name="amount" label="Amount received" prefix="₹" inputMode="decimal" required autoComplete="off" />
         <InputField name="paidOn" type="date" label="Paid on" max={today} defaultValue={today} required />
-        <InputField name="reference" label="Reference" hint="Optional. UTR, receipt or invoice number." maxLength={80} autoComplete="off" spellCheck={false} />
+        <InputField name="reference" label="UTR or reference" hint="Optional. UTR, receipt or invoice number; it can’t be one already recorded." maxLength={80} autoComplete="off" spellCheck={false} />
         <Alert text={error} />
       </form>
     </Sheet>
   );
 }
 
-/**
- * The case's place in its team's batches: seated, waitlisted, or not placed. Seats are limited by capacity (checked in
- * the database); a full batch offers the waitlist, and a waitlisted student is promoted when a seat frees.
- */
-export function BatchBlock({ leadId, team, ops, canEdit }: { leadId: string; team: string; ops: CaseOperations; canEdit: boolean }) {
+function AdjustmentSheet({ leadId, onClose }: { leadId: string; onClose: () => void }) {
   const submit = useSubmit();
-  const [busy, setBusy] = useState("");
+  const adjustmentId = useRef<string>(crypto.randomUUID());
+  const today = istTodayDate(new Date());
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [choice, setChoice] = useState("");
-  const placed = ops.batches.filter((batch) => batch.state);
-  const open = ops.batches.filter((batch) => !batch.state && batch.accepting);
-  const chosen = open.find((batch) => batch.id === choice);
-
-  async function act(batchId: string, action: string) {
-    setBusy(`${batchId}:${action}`);
-    setError("");
-    const data = new FormData();
-    data.set("batchId", batchId);
-    data.set("leadId", leadId);
-    data.set("action", action);
-    const result = await submit(placeInBatch, data);
-    setBusy("");
-    if (!result.ok) setError(result.error);
-    else setChoice("");
-  }
-
-  if (!ops.batches.length && !ops.liveClasses.length) return null;
   return (
-    <Section title={ops.batches.length ? "Batch" : "Live classes"}>
-      {placed.length ? (
-        <ul className="grid gap-2" data-testid="batch-placements">
-          {placed.map((batch) => (
-            <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-3">
-              <div>
-                <p className="text-[14px] leading-5 font-semibold text-ink">{batch.name}</p>
-                <p className="text-[12px] leading-4 text-ink-3">
-                  {programmeFor(team, batch.program)?.label ?? batch.program} · starts {formatIst(batch.startsOn, false)} · {batch.seated}/{batch.capacity} seats
-                </p>
-                <p className={`mt-0.5 text-[13px] leading-[18px] font-medium ${batch.state === "seated" ? "text-ok" : "text-warn"}`}>{batch.state === "seated" ? "Seat taken" : "On the waitlist"}</p>
-              </div>
-              {canEdit ? (
-                <div className="flex gap-2">
-                  {batch.state === "waitlisted" ? (
-                    <Button variant="secondary" size="s" disabled={batch.seated >= batch.capacity} pending={busy === `${batch.id}:promote`} onClick={() => void act(batch.id, "promote")}>
-                      {batch.seated >= batch.capacity ? "No seat free" : "Give a seat"}
-                    </Button>
-                  ) : null}
-                  <Button variant="quiet" size="s" pending={busy === `${batch.id}:remove`} onClick={() => void act(batch.id, "remove")}>
-                    Remove
-                  </Button>
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : ops.batches.length ? (
-        <p className="text-[13px] leading-[18px] text-ink-3">Not in a batch.</p>
-      ) : null}
-
-      {canEdit && open.length ? (
-        <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-          <Field label="Add to a batch">
-            {(control) => (
-              <select value={choice} onChange={(event) => setChoice(event.currentTarget.value)} className={selectClass} {...control} data-testid="batch-choice">
-                <option value="">Choose a batch</option>
-                {open.map((batch) => (
-                  <option key={batch.id} value={batch.id}>
-                    {batch.name} · {formatIst(batch.startsOn, false)} · {batch.seated >= batch.capacity ? `full, ${batch.waitlisted} waiting` : `${batch.capacity - batch.seated} seats left`}
-                  </option>
-                ))}
-              </select>
-            )}
-          </Field>
-          {chosen ? (
-            chosen.seated >= chosen.capacity ? (
-              <Button variant="secondary" pending={busy === `${chosen.id}:waitlist`} onClick={() => void act(chosen.id, "waitlist")}>
-                Add to waitlist
-              </Button>
-            ) : (
-              <Button variant="secondary" pending={busy === `${chosen.id}:seat`} onClick={() => void act(chosen.id, "seat")}>
-                Take a seat
-              </Button>
-            )
-          ) : null}
-        </div>
-      ) : null}
-      <div className="mt-2">
+    <Sheet
+      title="Refund or discount"
+      subtitle="Recorded on its own, never as a payment. It changes the balance."
+      open
+      onClose={onClose}
+      footer={
+        <Button variant="primary" size="l" block className="lg:w-auto" pending={busy} type="submit" form="case-adjustment-form">
+          Save
+        </Button>
+      }
+    >
+      <form
+        id="case-adjustment-form"
+        className="grid gap-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setBusy(true);
+          setError("");
+          const data = new FormData(event.currentTarget);
+          data.set("leadId", leadId);
+          data.set("adjustmentId", adjustmentId.current);
+          const result = await submit(recordAdjustment, data);
+          setBusy(false);
+          if (!result.ok) return setError(result.error);
+          onClose();
+        }}
+      >
+        <Field label="Kind">
+          {(control) => (
+            <select name="kind" defaultValue="discount" className={selectClass} {...control}>
+              <option value="discount">Discount (reduces what is owed)</option>
+              <option value="refund">Refund (money paid back)</option>
+            </select>
+          )}
+        </Field>
+        <InputField name="amount" label="Amount" prefix="₹" inputMode="decimal" required autoComplete="off" />
+        <InputField name="onDate" type="date" label="Date" max={today} defaultValue={today} required />
+        <InputField name="note" label="What it is for" required minLength={3} maxLength={300} />
         <Alert text={error} />
-      </div>
-
-      {ops.liveClasses.length ? (
-        <div className="mt-3">
-          <h3 className="text-[13px] leading-[18px] font-semibold text-ink">Live classes booked from the website</h3>
-          <ul className="mt-1 grid gap-1">
-            {ops.liveClasses.map((booking) => (
-              <li key={booking.sessionId} className="text-[13px] leading-[18px] text-ink-2">
-                {formatIst(booking.startsAt)} · {booking.mode === "online" ? "Online" : "Classroom"} ·{" "}
-                <span className={booking.state === "booked" && !booking.cancelled ? "text-ok" : "text-danger"}>
-                  {booking.cancelled ? "session cancelled: call them" : booking.state === "booked" ? "booked" : booking.state === "over_capacity" ? "booked after it was full: call them" : "session had closed: call them"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </Section>
+      </form>
+    </Sheet>
   );
 }

@@ -75,13 +75,13 @@ describe("enquiries entered by staff", { skip: !enabled }, () => {
     assert.deepEqual([first.outcome, again.outcome, again.leadId], ["new_case", "duplicate", first.leadId]);
   });
 
-  test("the existing matching applies: a known phone with another person's name and email is flagged, not merged", async () => {
+  test("the existing matching applies: a known phone with another person's name and email is labelled Likely Duplicate, not merged", async () => {
     const shared = phone();
     await intake.manualEnquiryRecord(P.saCounsellor, enquiry("sa", { contact: { name: `${RUN} Mother`, phone: shared, email: `mother.${RUN.toLowerCase()}@example.test` } }));
     const other = await intake.manualEnquiryRecord(P.saCounsellor, enquiry("sa", { intent: "phone_call", channel: "phone_call", contact: { name: `${RUN} Daughter`, phone: shared, email: `daughter.${RUN.toLowerCase()}@example.test` } }));
     assert.equal(other.outcome, "conflict");
-    const [lead] = await sql<{ needs_review: boolean }>(`select needs_review from leads where id = $1::uuid`, [other.leadId]);
-    assert.equal(lead.needs_review, true);
+    const [lead] = await sql<{ likely_duplicate: boolean }>(`select likely_duplicate from leads where id = $1::uuid`, [other.leadId]);
+    assert.equal(lead.likely_duplicate, true);
   });
 
   test("a later website enquiry about the same student, programme and intake joins the case entered by hand", async () => {

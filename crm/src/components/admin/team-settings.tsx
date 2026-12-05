@@ -10,12 +10,23 @@ import { Sheet } from "@/components/admin/sheet";
 import { useToast } from "@/components/admin/toast";
 import { NeutralTag, OwnerAvatar, SectionLabel } from "@/components/admin/ui";
 import { PERMISSIONS, ROLES, ROLE_LABEL, reasonLabel, roleLock, type PermissionKey, type Role } from "@/lib/crm/access";
-import { inviteMember, resendInvitation, revokeInvitation, revokeSessions, sendPasswordReset, setAssociateCapacity, setPermission, updateMember, type ActionResult, type InviteResult } from "@/lib/crm/actions";
-import type { TeamAdminData } from "@/lib/db/admin";
+import {
+  inviteMember,
+  resendInvitation,
+  revokeInvitation,
+  revokeSessions,
+  sendPasswordReset,
+  setAssociateCapacity,
+  setCounsellorLimits,
+  setPermission,
+  updateMember,
+  type ActionResult,
+  type InviteResult,
+} from "@/lib/crm/actions";
+import type { TeamAdminData, TeamMembership } from "@/lib/db/admin";
 import type { OwnershipRequest } from "@/lib/db/ownership";
 import { formatIst } from "@/lib/crm/time";
 
-const ROLE_OPTIONS = ROLES.map((role) => ({ value: role, label: ROLE_LABEL[role] }));
 const CONFIGURABLE_ROLES: Role[] = ["sales_manager", "sales_associate"];
 const KIND_LABEL: Record<string, string> = {
   role_default: "Role default",
@@ -23,15 +34,21 @@ const KIND_LABEL: Record<string, string> = {
   user_role: "Role",
   user_active: "Access",
   user_name: "Name",
-  capacity: "Associate capacity",
+  capacity: "Default case limit",
+  case_limit: "Case limit",
   invite_created: "Invitation created",
   invite_revoked: "Invitation withdrawn",
   invite_accepted: "Invitation accepted",
+  invite_sent: "Invitation emailed",
+  invite_email_failed: "Invitation email not delivered",
   user_teams: "Teams",
   sessions_revoked: "Signed out everywhere",
   password_reset_sent: "Password reset link sent",
-  invite_sent: "Invitation emailed",
+  cases_moved: "Open cases handed over",
+  stage: "Stages",
+  programme: "Courses and destinations",
 };
+const TEAM_NAME: Record<string, string> = { dm: "Digital Marketing", sa: "Study Abroad" };
 
 function useSubmit() {
   const router = useRouter();
@@ -57,52 +74,72 @@ function useSubmit() {
   return { busy, submit };
 }
 
-/** Settings → Team & Permissions. Founders only; every change is checked again and logged by the database. */
-export function TeamPermissions({ data, requests, selfId }: { data: TeamAdminData; requests: OwnershipRequest[]; selfId: string }) {
+type Team = TeamAdminData["teams"][number];
+type Person = TeamAdminData["people"][number];
+
+/**
+ * Settings → Team & Permissions. A Founder manages everyone, the role defaults and the CRM-wide case limit. A Manager
+ * (Manage Counsellors) manages the Counsellors in their own teams: invitations, teams, case limits, permissions they hold
+ * themselves, password resets and access (decision Q04). Every change is checked again and logged by the database.
+ */
+export function TeamPermissions({
+  data,
+  requests,
+  selfId,
+  viewerPermissions,
+}: {
+  data: TeamAdminData;
+  requests: OwnershipRequest[];
+  selfId: string;
+  viewerPermissions: PermissionKey[];
+}) {
+  const active = data.people.filter((person) => person.is_active);
+  const inactive = data.people.filter((person) => !person.is_active);
   return (
     <div className="pb-6">
       <div data-tour="invite">
-        <SectionLabel>Invite someone</SectionLabel>
-        <InviteForm teams={data.teams} />
+        <SectionLabel>{data.founder ? "Invite someone" : "Invite a Counsellor"}</SectionLabel>
+        <InviteForm teams={data.teams} founder={data.founder} />
       </div>
 
       {data.invitations.length > 0 ? (
         <>
-          <SectionLabel count={data.invitations.length}>Open invitations</SectionLabel>
-          <Invitations invitations={data.invitations} teamNames={teamNames(data.teams)} />
+          <SectionLabel count={data.invitations.length}>Pending invitations</SectionLabel>
+          <Invitations invitations={data.invitations} />
         </>
       ) : null}
 
-      <SectionLabel count={data.people.filter((person) => person.is_active).length}>People</SectionLabel>
+      <SectionLabel count={active.length}>People</SectionLabel>
+      {!data.founder ? (
+        <p className="px-4 pb-1 text-[13px] leading-[18px] text-ink-3 lg:px-0">Everyone in your teams. You can manage the Counsellors; Managers and Founders are managed by a Founder.</p>
+      ) : null}
       <ul data-tour="people" className="divide-y divide-line border-b border-line">
-        {data.people
-          .filter((person) => person.is_active)
-          .map((person) => (
-            <PersonRow key={person.id} person={person} self={person.id === selfId} roleDefaults={data.roleDefaults} teams={data.teams} />
-          ))}
+        {active.map((person) => (
+          <PersonRow key={person.id} person={person} self={person.id === selfId} data={data} viewerPermissions={viewerPermissions} />
+        ))}
       </ul>
 
-      {data.people.some((person) => !person.is_active) ? (
+      {inactive.length > 0 ? (
         <>
-          <SectionLabel count={data.people.filter((person) => !person.is_active).length}>Deactivated</SectionLabel>
-          <p className="px-4 pb-1 text-[13px] leading-[18px] text-ink-3 lg:px-0">These accounts have no CRM access. Their history is kept, and a Founder can reactivate them.</p>
+          <SectionLabel count={inactive.length}>Deactivated</SectionLabel>
+          <p className="px-4 pb-1 text-[13px] leading-[18px] text-ink-3 lg:px-0">These accounts have no CRM access. Their history is kept, and they can be given access again.</p>
           <ul className="divide-y divide-line border-b border-line">
-            {data.people
-              .filter((person) => !person.is_active)
-              .map((person) => (
-                <PersonRow key={person.id} person={person} self={person.id === selfId} roleDefaults={data.roleDefaults} teams={data.teams} />
-              ))}
+            {inactive.map((person) => (
+              <PersonRow key={person.id} person={person} self={person.id === selfId} data={data} viewerPermissions={viewerPermissions} />
+            ))}
           </ul>
         </>
       ) : null}
 
-      <div data-tour="permissions">
-        <SectionLabel>Role defaults</SectionLabel>
-        <RoleDefaults roleDefaults={data.roleDefaults} />
-      </div>
+      <SectionLabel>Case limits</SectionLabel>
+      <CaseLimits data={data} />
 
-      <SectionLabel>Claiming limit</SectionLabel>
-      <CapacityForm capacity={data.capacity} />
+      {data.founder ? (
+        <div data-tour="permissions">
+          <SectionLabel>Role defaults</SectionLabel>
+          <RoleDefaults roleDefaults={data.roleDefaults} />
+        </div>
+      ) : null}
 
       <SectionLabel count={requests.length}>Reassignment requests</SectionLabel>
       <RequestList requests={requests} />
@@ -117,24 +154,18 @@ export function TeamPermissions({ data, requests, selfId }: { data: TeamAdminDat
 
 const inviteInitial: InviteResult = { ok: false, error: "" };
 
-type Team = TeamAdminData["teams"][number];
-
-function teamNames(teams: Team[]): Map<string, string> {
-  return new Map(teams.map((team) => [team.id, team.name]));
-}
-
-function teamList(ids: string[], names: Map<string, string>): string {
-  return ids.map((id) => names.get(id) ?? id).join(", ");
+function teamList(ids: string[]): string {
+  return ids.map((id) => TEAM_NAME[id] ?? id).join(", ");
 }
 
 /**
- * EduVert: which teams' enquiries the person works on. Founders, and anyone given "All teams", see every team whatever is
- * ticked here. Checkboxes named "teams", read by the invite and member actions.
+ * Which teams' enquiries the person works on. Everyone needs at least one (decision Q06); someone in both teams also gets a
+ * combined workspace. Checkboxes named "teams", read by the invite and member actions.
  */
 function TeamChoices({ teams, value, onChange, disabled = false }: { teams: Team[]; value?: string[]; onChange?: (next: string[]) => void; disabled?: boolean }) {
   return (
     <fieldset className="grid gap-1.5" disabled={disabled}>
-      <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Teams</legend>
+      <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Workspaces</legend>
       {teams.map((team) => (
         <label key={team.id} className="flex min-h-11 items-center gap-2.5 text-[14px] leading-5 text-ink lg:min-h-8">
           <input
@@ -149,26 +180,25 @@ function TeamChoices({ teams, value, onChange, disabled = false }: { teams: Team
           {team.name}
         </label>
       ))}
-      <p className="text-[12px] leading-4 text-ink-3">Founders see every team. Managers and counsellors see only the teams ticked here.</p>
+      <p className="text-[12px] leading-4 text-ink-3">At least one. Someone in both teams can also work in a combined view of both.</p>
     </fieldset>
   );
 }
 
-function InviteForm({ teams }: { teams: Team[] }) {
+function InviteForm({ teams, founder }: { teams: Team[]; founder: boolean }) {
   const [state, action, pending] = useActionState(inviteMember, inviteInitial);
   const formRef = useRef<HTMLFormElement>(null);
   const router = useRouter();
   useEffect(() => {
-    if (state.ok) {
-      formRef.current?.reset();
-      router.refresh();
-    }
+    if (state.ok || state.error) router.refresh();
+    if (state.ok) formRef.current?.reset();
   }, [state, router]);
+  const roles = (founder ? ROLES : (["sales_associate"] as Role[])).map((role) => ({ value: role, label: ROLE_LABEL[role] }));
   return (
     <form ref={formRef} action={action} aria-describedby={state.error ? "invite-error" : undefined} className="grid gap-4 border-b border-line px-4 py-4 lg:px-0">
       <InputField name="name" label="Name" required autoComplete="off" spellCheck={false} />
-      <InputField name="email" type="email" label="Work email" hint="Any email provider works. They'll get a link to choose their own password." required autoComplete="off" spellCheck={false} inputMode="email" autoCapitalize="none" />
-      <SelectField name="role" label="Role" defaultValue="sales_associate" options={ROLE_OPTIONS} />
+      <InputField name="email" type="email" label="Email" hint="Any email provider works. They'll get a link to choose their own password." required autoComplete="off" spellCheck={false} inputMode="email" autoCapitalize="none" />
+      {founder ? <SelectField name="role" label="Role" defaultValue="sales_associate" options={roles} /> : <input type="hidden" name="role" value="sales_associate" />}
       <TeamChoices teams={teams} />
       {state.error ? (
         <p id="invite-error" role="alert" className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-[14px] leading-5 text-danger">
@@ -189,7 +219,7 @@ function InviteForm({ teams }: { teams: Team[] }) {
   );
 }
 
-function Invitations({ invitations, teamNames: names }: { invitations: TeamAdminData["invitations"]; teamNames: Map<string, string> }) {
+function Invitations({ invitations }: { invitations: TeamAdminData["invitations"] }) {
   const { busy, submit } = useSubmit();
   return (
     <ul className="divide-y divide-line border-b border-line">
@@ -198,11 +228,14 @@ function Invitations({ invitations, teamNames: names }: { invitations: TeamAdmin
           <div className="min-w-0">
             <p className="t-row truncate">
               {invite.name} · {ROLE_LABEL[invite.role]}
-              {invite.teams.length ? <span className="font-normal text-ink-2"> · {teamList(invite.teams, names)}</span> : null}
+              {invite.teams.length ? <span className="font-normal text-ink-2"> · {teamList(invite.teams)}</span> : null}
             </p>
             <p className="truncate text-[13px] leading-[18px] text-ink-3">
               {invite.email} · {invite.state === "expired" ? "Expired" : `Expires ${formatIst(invite.expires_at, false)}`} · by {invite.created_by_name}
             </p>
+            {invite.emailFailed ? (
+              <p className="text-[12px] leading-4 font-semibold text-danger">Email not delivered: nobody has a working link. Press Resend.</p>
+            ) : null}
           </div>
           <div className="flex shrink-0 gap-1">
             <Button variant="quiet" pending={busy === `resend:${invite.id}`} onClick={() => void submit(`resend:${invite.id}`, resendInvitation, { invitationId: invite.id })}>
@@ -220,23 +253,30 @@ function Invitations({ invitations, teamNames: names }: { invitations: TeamAdmin
 
 /* People ---------------------------------------------------------------------------------------------- */
 
-type Person = TeamAdminData["people"][number];
+function limitText(membership: TeamMembership): string {
+  const limit = membership.effectiveLimit === null ? "no limit" : `limit ${membership.effectiveLimit}`;
+  const source = membership.limitKind === "default" ? " (default)" : membership.limitKind === "unlimited" ? "" : " (own)";
+  return `${TEAM_NAME[membership.team] ?? membership.team}: ${membership.openCases} open · ${limit}${membership.limitKind === "unlimited" ? "" : source}`;
+}
 
-function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self: boolean; roleDefaults: TeamAdminData["roleDefaults"]; teams: Team[] }) {
+function PersonRow({ person, self, data, viewerPermissions }: { person: Person; self: boolean; data: TeamAdminData; viewerPermissions: PermissionKey[] }) {
   const { busy, submit } = useSubmit();
   const [chosenTeams, setChosenTeams] = useState(person.teams);
-  const names = teamNames(teams);
-  const allTeams = person.role === "founder" || person.effective["teams.all"] === true;
   const teamsChanged = [...chosenTeams].sort().join(",") !== [...person.teams].sort().join(",");
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState<null | "deactivate" | { role: Role }>(null);
   const [name, setName] = useState(person.name);
+  const [moves, setMoves] = useState<Record<string, string>>({});
+  const manageable = person.manageable;
+  const counsellor = person.role === "sales_associate";
+  const owning = person.memberships.filter((membership) => membership.openCases > 0);
   const changeRole = (role: Role) => {
     if (role === person.role) return;
     // Making someone a Founder gives them every permission, including this screen: ask first. So does removing a Founder.
     if (role === "founder" || person.role === "founder") setConfirm({ role });
     else void submit("role", updateMember, { userId: person.id, field: "role", role });
   };
+  const movesReady = owning.every((membership) => moves[membership.team]);
   return (
     <li className="px-4 py-3 lg:px-0">
       <div className="flex items-start gap-3">
@@ -251,19 +291,24 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
           </p>
           <p className="truncate text-[13px] leading-[18px] text-ink-3">{person.email}</p>
           <p className="text-[12px] leading-4 font-medium text-ink-3">
-            {ROLE_LABEL[person.role]} · {allTeams ? "All teams" : person.teams.length ? teamList(person.teams, names) : "No team"} ·{" "}
-            {person.is_active
-              ? `${person.open_leads} open ${person.open_leads === 1 ? "lead" : "leads"}`
-              : `No CRM access${person.deactivated_at ? ` since ${formatIst(person.deactivated_at, false)}` : ""}${person.open_leads ? ` · still owns ${person.open_leads} open ${person.open_leads === 1 ? "lead" : "leads"}` : ""}`}
+            {ROLE_LABEL[person.role]} · {person.teams.length ? teamList(person.teams) : "No workspace"}
+            {person.is_active ? "" : ` · No CRM access${person.deactivated_at ? ` since ${formatIst(person.deactivated_at, false)}` : ""}`}
           </p>
+          {person.is_active ? (
+            <p className="text-[12px] leading-4 text-ink-3">
+              {counsellor ? person.memberships.map(limitText).join(" · ") : `${person.open_leads} open ${person.open_leads === 1 ? "case" : "cases"}`}
+            </p>
+          ) : null}
         </div>
-        <Button variant="quiet" size="s" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          {open ? "Close" : "Manage"}
-        </Button>
+        {manageable || self ? (
+          <Button variant="quiet" size="s" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            {open ? "Close" : "Manage"}
+          </Button>
+        ) : null}
       </div>
       {open ? (
         <div className="mt-3 grid gap-4 border-t border-line pt-3">
-          {self ? <p className="text-[13px] leading-[18px] text-ink-2">You can rename yourself. Your role, access and permissions can only be changed by the other Founder.</p> : null}
+          {self ? <p className="text-[13px] leading-[18px] text-ink-2">You can rename yourself. Your role, teams, access and permissions can only be changed by a Founder.</p> : null}
           <form
             className="flex items-end gap-2"
             onSubmit={(event) => {
@@ -278,33 +323,39 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
               Save
             </Button>
           </form>
-          {self ? null : (
+          {self || !manageable ? null : (
             <>
-              <Field label="Role">
-                {(control) => (
-                  <select value={person.role} onChange={(event) => changeRole(event.currentTarget.value as Role)} className={`${inputClass} crm-select`} disabled={busy !== ""} {...control}>
-                    {ROLE_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </Field>
-              {person.role === "founder" ? null : (
-                <div className="grid gap-2">
-                  <TeamChoices teams={teams} value={chosenTeams} onChange={setChosenTeams} disabled={busy !== ""} />
-                  <div>
-                    <Button variant="secondary" pending={busy === "teams"} disabled={!teamsChanged} onClick={() => void submit("teams", updateMember, { userId: person.id, field: "teams", teams: chosenTeams })}>
-                      Save teams
-                    </Button>
-                  </div>
+              {data.founder ? (
+                <Field label="Role">
+                  {(control) => (
+                    <select value={person.role} onChange={(event) => changeRole(event.currentTarget.value as Role)} className={`${inputClass} crm-select`} disabled={busy !== ""} {...control}>
+                      {ROLES.map((role) => (
+                        <option key={role} value={role}>
+                          {ROLE_LABEL[role]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </Field>
+              ) : null}
+              <div className="grid gap-2">
+                <TeamChoices teams={data.teams} value={chosenTeams} onChange={setChosenTeams} disabled={busy !== ""} />
+                <div>
+                  <Button
+                    variant="secondary"
+                    pending={busy === "teams"}
+                    disabled={!teamsChanged || chosenTeams.length === 0}
+                    onClick={() => void submit("teams", updateMember, { userId: person.id, field: "teams", teams: chosenTeams })}
+                  >
+                    Save workspaces
+                  </Button>
                 </div>
-              )}
+              </div>
+              {counsellor && person.is_active ? <PersonLimits person={person} /> : null}
               {person.role === "founder" ? (
-                <p className="text-[13px] leading-[18px] text-ink-2">Founders hold every permission and see every team. Nothing below can be changed for a Founder.</p>
+                <p className="text-[13px] leading-[18px] text-ink-2">Founders hold every permission. Nothing below can be changed for a Founder.</p>
               ) : (
-                <PersonPermissions person={person} roleDefaults={roleDefaults[person.role] ?? {}} />
+                <PersonPermissions person={person} roleDefaults={data.roleDefaults[person.role] ?? {}} founder={data.founder} viewerPermissions={viewerPermissions} />
               )}
               <div className="flex flex-wrap gap-2">
                 {person.is_active ? (
@@ -321,7 +372,7 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
                   </>
                 ) : (
                   <Button variant="secondary" pending={busy === "active"} onClick={() => void submit("active", updateMember, { userId: person.id, field: "active", active: "true" })}>
-                    Reactivate
+                    Give access again
                   </Button>
                 )}
               </div>
@@ -342,11 +393,17 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
               variant={confirm === "deactivate" ? "danger" : "primary"}
               size="l"
               pending={busy !== ""}
+              disabled={confirm === "deactivate" && !movesReady}
               onClick={() => {
                 const target = confirm;
                 if (!target) return;
-                const fields: Record<string, string> = target === "deactivate" ? { userId: person.id, field: "active", active: "false" } : { userId: person.id, field: "role", role: target.role };
-                void submit(target === "deactivate" ? "active" : "role", updateMember, fields).then(() => setConfirm(null));
+                const fields: Record<string, string> =
+                  target === "deactivate"
+                    ? { userId: person.id, field: "active", active: "false", ...Object.fromEntries(Object.entries(moves).map(([team, to]) => [`move_${team}`, to])) }
+                    : { userId: person.id, field: "role", role: target.role };
+                void submit(target === "deactivate" ? "active" : "role", updateMember, fields).then((ok) => {
+                  if (ok) setConfirm(null);
+                });
               }}
             >
               {confirm === "deactivate" ? "Deactivate" : "Change role"}
@@ -354,28 +411,237 @@ function PersonRow({ person, self, roleDefaults, teams }: { person: Person; self
           </div>
         }
       >
-        <p className="text-[14px] leading-5 text-ink-2">
-          {confirm === "deactivate"
-            ? `${person.name} is signed out straight away, on every device. Their history stays, and their ${person.open_leads} open ${person.open_leads === 1 ? "lead stays" : "leads stay"} assigned to them until you move ${person.open_leads === 1 ? "it" : "them"}.`
-            : confirm && confirm.role === "founder"
-              ? `${person.name} will hold every permission, exactly like you: all leads in full, export, Meta settings, and this screen, including changing your account.`
+        {confirm === "deactivate" ? (
+          <div className="grid gap-4">
+            <p className="text-[14px] leading-5 text-ink-2">{person.name} is signed out straight away, on every device. Their history stays.</p>
+            {owning.length ? (
+              <>
+                <p className="text-[14px] leading-5 text-ink">Their open cases must go to someone, so nothing stays with an inactive person. Their follow-ups go with the cases.</p>
+                {owning.map((membership) => (
+                  <Field
+                    key={membership.team}
+                    label={`${TEAM_NAME[membership.team] ?? membership.team}: ${membership.openCases} open ${membership.openCases === 1 ? "case" : "cases"} go to`}
+                  >
+                    {(control) => (
+                      <select
+                        value={moves[membership.team] ?? ""}
+                        onChange={(event) => setMoves({ ...moves, [membership.team]: event.currentTarget.value })}
+                        className={`${inputClass} crm-select`}
+                        {...control}
+                      >
+                        <option value="">Choose…</option>
+                        <option value="pool">The team’s unclaimed queue</option>
+                        {data.people
+                          .filter(
+                            (other) =>
+                              other.is_active && other.id !== person.id && other.teams.includes(membership.team) && (data.founder || other.role !== "founder"),
+                          )
+                          .map((other) => (
+                            <option key={other.id} value={other.id}>
+                              {other.name} ({ROLE_LABEL[other.role]})
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                  </Field>
+                ))}
+              </>
+            ) : (
+              <p className="text-[14px] leading-5 text-ink-2">They own no open cases.</p>
+            )}
+          </div>
+        ) : (
+          <p className="text-[14px] leading-5 text-ink-2">
+            {confirm && confirm.role === "founder"
+              ? `${person.name} will hold every permission, exactly like you: every case in full, export, stages and the course list, and this screen, including changing your account.`
               : `${person.name} will no longer be a Founder. At least one active Founder must remain.`}
-        </p>
+          </p>
+        )}
       </Sheet>
     </li>
   );
 }
 
-function PersonPermissions({ person, roleDefaults }: { person: Person; roleDefaults: Partial<Record<PermissionKey, boolean>> }) {
+/** One Counsellor's limit in each of their teams: the default, their own number, or no limit. */
+function PersonLimits({ person }: { person: Person }) {
+  const { busy, submit } = useSubmit();
+  return (
+    <fieldset className="grid gap-2">
+      <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Case limit</legend>
+      {person.memberships.map((membership) => (
+        <LimitEditor
+          key={membership.team}
+          label={TEAM_NAME[membership.team] ?? membership.team}
+          kind={membership.limitKind}
+          limit={membership.limit}
+          pending={busy === membership.team}
+          onSave={(kind, limit) => void submit(membership.team, setCounsellorLimits, { team: membership.team, kind, limit, userIds: [person.id] })}
+        />
+      ))}
+    </fieldset>
+  );
+}
+
+function LimitEditor({
+  label,
+  kind: initialKind,
+  limit: initialLimit,
+  pending,
+  onSave,
+  saveLabel = "Save",
+}: {
+  label: string;
+  kind: "default" | "custom" | "unlimited";
+  limit: number | null;
+  pending: boolean;
+  onSave: (kind: string, limit: string) => void;
+  saveLabel?: string;
+}) {
+  const [kind, setKind] = useState(initialKind);
+  const [limit, setLimit] = useState(initialLimit == null ? "" : String(initialLimit));
+  const changed = kind !== initialKind || (kind === "custom" && limit !== String(initialLimit ?? ""));
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Field label={label} className="min-w-[12rem] flex-1">
+        {(control) => (
+          <select value={kind} onChange={(event) => setKind(event.currentTarget.value as typeof kind)} className={`${inputClass} crm-select`} {...control}>
+            <option value="default">CRM default</option>
+            <option value="custom">Own limit</option>
+            <option value="unlimited">No limit</option>
+          </select>
+        )}
+      </Field>
+      {kind === "custom" ? (
+        <Field label="Open cases" className="w-28">
+          {(control) => <input type="number" min={0} inputMode="numeric" value={limit} onChange={(event) => setLimit(event.currentTarget.value)} className={inputClass} {...control} />}
+        </Field>
+      ) : null}
+      <Button variant="secondary" pending={pending} disabled={!changed || (kind === "custom" && limit.trim() === "")} onClick={() => onSave(kind, limit)}>
+        {saveLabel}
+      </Button>
+    </div>
+  );
+}
+
+/** Limits for several Counsellors of one team at once, or the whole team; and (Founders) the CRM-wide default. */
+function CaseLimits({ data }: { data: TeamAdminData }) {
+  const { busy, submit } = useSubmit();
+  const [team, setTeam] = useState(data.teams[0]?.id ?? "");
+  const [picked, setPicked] = useState<string[]>([]);
+  const counsellors = data.people.filter((person) => person.is_active && person.manageable && person.role === "sales_associate" && person.teams.includes(team));
+  return (
+    <div className="grid gap-4 border-b border-line px-4 py-4 lg:px-0">
+      <p className="text-[13px] leading-[18px] text-ink-2">
+        A Counsellor’s limit counts their open cases in each team separately. Managers and Founders have no limit.
+      </p>
+      {data.founder ? <DefaultLimitForm capacity={data.capacity} /> : null}
+      {data.teams.length ? (
+        <div className="grid gap-3">
+          <Field label="Team">
+            {(control) => (
+              <select
+                value={team}
+                onChange={(event) => {
+                  setTeam(event.currentTarget.value);
+                  setPicked([]);
+                }}
+                className={`${inputClass} crm-select`}
+                {...control}
+              >
+                {data.teams.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          {counsellors.length ? (
+            <fieldset className="grid gap-1">
+              <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Counsellors</legend>
+              {counsellors.map((person) => {
+                const membership = person.memberships.find((item) => item.team === team);
+                return (
+                  <label key={person.id} className="flex min-h-11 items-center gap-2.5 text-[14px] leading-5 text-ink lg:min-h-8">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-[var(--brand)]"
+                      checked={picked.includes(person.id)}
+                      onChange={(event) => setPicked(event.currentTarget.checked ? [...picked, person.id] : picked.filter((id) => id !== person.id))}
+                    />
+                    {person.name}
+                    {membership ? <span className="text-[12px] leading-4 text-ink-3">{membership.openCases} open · {membership.effectiveLimit ?? "no"} limit</span> : null}
+                  </label>
+                );
+              })}
+            </fieldset>
+          ) : (
+            <p className="text-[13px] leading-[18px] text-ink-3">No Counsellors you can manage in this team.</p>
+          )}
+          {counsellors.length ? (
+            <LimitEditor
+              key={team + picked.join(",")}
+              label={picked.length ? `Limit for the ${picked.length} chosen` : "Limit for every Counsellor in this team"}
+              kind="default"
+              limit={null}
+              pending={busy === "bulk"}
+              saveLabel="Apply"
+              onSave={(kind, limit) =>
+                void submit("bulk", setCounsellorLimits, picked.length ? { team, kind, limit, userIds: picked } : { team, kind, limit, scope: "all" }).then((ok) => {
+                  if (ok) setPicked([]);
+                })
+              }
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DefaultLimitForm({ capacity }: { capacity: number | null }) {
+  const { busy, submit } = useSubmit();
+  const [value, setValue] = useState(capacity == null ? "" : String(capacity));
+  return (
+    <form
+      className="flex items-end gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit("capacity", setAssociateCapacity, { capacity: value.trim() });
+      }}
+    >
+      <Field label="CRM default: open cases per Counsellor in each team" hint="Leave empty for no default limit. Applies to everyone set to “CRM default”." className="min-w-0 flex-1">
+        {(control) => <input type="number" min={0} inputMode="numeric" value={value} onChange={(event) => setValue(event.currentTarget.value)} className={inputClass} {...control} />}
+      </Field>
+      <Button type="submit" variant="secondary" pending={busy === "capacity"} disabled={value.trim() === (capacity == null ? "" : String(capacity))}>
+        Save
+      </Button>
+    </form>
+  );
+}
+
+function PersonPermissions({
+  person,
+  roleDefaults,
+  founder,
+  viewerPermissions,
+}: {
+  person: Person;
+  roleDefaults: Partial<Record<PermissionKey, boolean>>;
+  founder: boolean;
+  viewerPermissions: PermissionKey[];
+}) {
   const { busy, submit } = useSubmit();
   return (
     <fieldset className="grid gap-1">
       <legend className="mb-1 text-[13px] leading-[18px] font-semibold text-ink">Permissions for {person.name}</legend>
+      {!founder ? <p className="text-[12px] leading-4 text-ink-3">You can give only permissions you hold yourself.</p> : null}
       {PERMISSIONS.map((permission) => {
         const locked = roleLock(person.role, permission.key);
         const override = person.overrides[permission.key];
         const effective = person.effective[permission.key] === true;
         const value = override === undefined ? "role" : override ? "true" : "false";
+        const mayGrant = founder || viewerPermissions.includes(permission.key);
         return (
           <div key={permission.key} className="flex min-h-11 items-center justify-between gap-3">
             <span className="min-w-0 text-[14px] leading-5">
@@ -396,7 +662,9 @@ function PersonPermissions({ person, roleDefaults }: { person: Person; roleDefau
                 className={`${inputClass} crm-select w-auto shrink-0`}
               >
                 <option value="role">Role default ({roleDefaults[permission.key] ? "on" : "off"})</option>
-                <option value="true">Allow</option>
+                <option value="true" disabled={!mayGrant}>
+                  Allow
+                </option>
                 <option value="false">Don’t allow</option>
               </select>
             )}
@@ -407,13 +675,15 @@ function PersonPermissions({ person, roleDefaults }: { person: Person; roleDefau
   );
 }
 
-/* Role defaults, capacity --------------------------------------------------------------------------------- */
+/* Role defaults --------------------------------------------------------------------------------------------- */
 
 function RoleDefaults({ roleDefaults }: { roleDefaults: TeamAdminData["roleDefaults"] }) {
   const { busy, submit } = useSubmit();
   return (
     <div className="border-b border-line px-4 pb-4 lg:px-0">
-      <p className="py-3 text-[13px] leading-[18px] text-ink-2">Founders always hold every permission. A lock means the answer is fixed for that role and no setting can change it.</p>
+      <p className="py-3 text-[13px] leading-[18px] text-ink-2">
+        Founders always hold every permission. A lock means the answer is fixed for that role. A Founder can still give one person an extra permission under their name above.
+      </p>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[520px] text-left text-[14px] leading-5">
           <thead>
@@ -468,27 +738,6 @@ function RoleDefaults({ roleDefaults }: { roleDefaults: TeamAdminData["roleDefau
   );
 }
 
-function CapacityForm({ capacity }: { capacity: number }) {
-  const { busy, submit } = useSubmit();
-  const [value, setValue] = useState(String(capacity));
-  return (
-    <form
-      className="flex items-end gap-2 border-b border-line px-4 py-4 lg:px-0"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit("capacity", setAssociateCapacity, { capacity: value });
-      }}
-    >
-      <Field label="Open leads an associate can hold" hint="Leads in any stage except Won and Lost count. Founders and managers have no limit." className="min-w-0 flex-1">
-        {(control) => <input type="number" min={1} max={500} inputMode="numeric" value={value} onChange={(event) => setValue(event.currentTarget.value)} className={inputClass} {...control} />}
-      </Field>
-      <Button type="submit" variant="secondary" pending={busy === "capacity"} disabled={value === String(capacity)}>
-        Save
-      </Button>
-    </form>
-  );
-}
-
 /* Requests and history ------------------------------------------------------------------------------------ */
 
 export function RequestList({ requests }: { requests: OwnershipRequest[] }) {
@@ -498,7 +747,7 @@ export function RequestList({ requests }: { requests: OwnershipRequest[] }) {
       {requests.map((request) => (
         <li key={request.id}>
           <Link href={`/admin/leads/${request.lead_id}`} className="block px-4 py-3 active:bg-rail lg:px-0 lg:hover:bg-rail">
-            <p className="t-row truncate">{request.lead_name ?? "A lead"}</p>
+            <p className="t-row truncate">{request.lead_name ?? "A case"}</p>
             <p className="text-[13px] leading-[18px] text-ink-2">
               {request.requested_by_name} asks to {request.kind === "release" ? "release it" : `hand it over${request.suggested_owner_name ? ` to ${request.suggested_owner_name}` : ""}`}: {reasonLabel(request.reason_code)}
               {request.reason_note ? ` — “${request.reason_note}”` : ""}
@@ -511,24 +760,33 @@ export function RequestList({ requests }: { requests: OwnershipRequest[] }) {
   );
 }
 
+function limitValue(raw: string): string {
+  if (raw === "none") return "No limit";
+  if (raw === "default") return "CRM default";
+  return `${raw} open cases`;
+}
+
 /** How a stored value reads, for each kind of change. */
 function historyValue(kind: string, raw: string | null): string {
   if (raw === null || raw === "") return "—";
   if (kind === "role_default" || kind === "user_override") return raw === "true" ? "Allowed" : raw === "false" ? "Not allowed" : raw === "role" ? "Role default" : raw === "unset" ? "Not set" : raw;
   if (kind === "user_active") return raw === "true" ? "Active" : raw === "false" ? "Deactivated" : raw;
   if (kind === "user_role") return ROLE_LABEL[raw as Role] ?? raw;
-  if (kind === "capacity") return `${raw} open leads`;
-  if (kind === "user_teams") return raw.replace(/[{}]/g, "").split(",").filter(Boolean).map((id) => (id === "dm" ? "Digital Marketing" : id === "sa" ? "Study Abroad" : id)).join(", ") || "No team";
+  if (kind === "capacity" || kind === "case_limit") return limitValue(raw);
+  if (kind === "cases_moved") return raw === "pool" ? "The team’s unclaimed queue" : /^\d+$/.test(raw) ? `${raw} open cases` : "Another person";
+  if (kind === "user_teams") return raw.replace(/[{}]/g, "").split(",").filter(Boolean).map((id) => TEAM_NAME[id] ?? id).join(", ") || "No workspace";
   return raw;
 }
 
 /** What changed, in words: the permission's name where there is one, otherwise the kind of change. */
 function historySubject(item: TeamAdminData["history"][number]): { what: string; who: string | null } {
   const permission = PERMISSIONS.find((entry) => entry.key === item.permission_key)?.label ?? item.permission_key;
+  const team = item.team_id ? TEAM_NAME[item.team_id] ?? item.team_id : null;
   if (item.change_kind === "role_default") return { what: `Permission: ${permission}`, who: `${ROLE_LABEL[item.target_role as Role] ?? item.target_role} role default` };
   if (item.change_kind === "user_override") return { what: `Permission: ${permission}`, who: item.target_name };
   if (item.change_kind.startsWith("invite_")) return { what: KIND_LABEL[item.change_kind] ?? item.change_kind, who: item.invitation_email ?? item.target_name };
-  return { what: KIND_LABEL[item.change_kind] ?? item.change_kind, who: item.target_name };
+  if (item.change_kind === "stage" || item.change_kind === "programme") return { what: `${KIND_LABEL[item.change_kind]}${team ? ` · ${team}` : ""}`, who: null };
+  return { what: `${KIND_LABEL[item.change_kind] ?? item.change_kind}${team ? ` · ${team}` : ""}`, who: item.target_name };
 }
 
 function History({ history }: { history: TeamAdminData["history"] }) {
@@ -537,7 +795,7 @@ function History({ history }: { history: TeamAdminData["history"] }) {
     <ul className="divide-y divide-line border-b border-line">
       {history.map((item) => {
         const subject = historySubject(item);
-        const showValues = !item.change_kind.startsWith("invite_");
+        const showValues = !item.change_kind.startsWith("invite_") && item.change_kind !== "sessions_revoked" && item.change_kind !== "password_reset_sent";
         return (
           <li key={item.id} className="grid gap-1 px-4 py-3 text-[13px] leading-[18px] lg:px-0">
             <p className="text-ink">

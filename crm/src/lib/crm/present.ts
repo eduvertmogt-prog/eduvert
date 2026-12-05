@@ -111,18 +111,6 @@ export function dueSentence(iso: string, now: Date): string {
   return new Date(iso).getTime() < now.getTime() ? `Was due ${when} (${longAgo(iso, now)})` : `Due ${when}`;
 }
 
-/** Where the lead stands on contact, for list rows. */
-export function contactState(
-  lead: { form_status: "incomplete" | "complete"; last_contacted_at: string | null; reached_at: string | null; status: string },
-  now: Date,
-): { text: string; tone: Tone } {
-  if (lead.reached_at) return { text: `Spoke ${relativeAge(lead.reached_at, now)} ago`, tone: "ok" };
-  if (lead.last_contacted_at) return { text: `Tried ${relativeAge(lead.last_contacted_at, now)} ago`, tone: "neutral" };
-  if (lead.status === "won" || lead.status === "lost") return { text: "Closed", tone: "neutral" };
-  if (lead.form_status === "incomplete") return { text: "Form incomplete", tone: "neutral" };
-  return { text: "Not contacted", tone: "warn" };
-}
-
 /** "YYYY-MM-DDTHH:mm" in IST, the format the follow-up actions accept. */
 export function istLocalInput(date: Date): string {
   const p = istParts(date);
@@ -160,4 +148,32 @@ export function followUpPresets(now: Date): FollowPreset[] {
 export function istTodayDate(now: Date): string {
   const p = istParts(now);
   return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** Every enquiry is to be called within 24 hours (the Digital Marketing site promises it), nights and weekends included. */
+export const RESPONSE_HOURS = 24;
+/** The alert starts this many hours before the deadline (decision Q26). */
+export const RESPONSE_WARNING_HOURS = 6;
+
+/**
+ * Where a not-yet-called enquiry stands against the 24-hour promise: still in time, due soon (an alert before the deadline)
+ * or missed. `hoursLeft` is rounded up, so "due within 1h" never reads as zero.
+ */
+export function responseDeadline(receivedIso: string, now: Date): { state: "ok" | "soon" | "missed"; hoursLeft: number } {
+  const received = new Date(receivedIso).getTime();
+  if (Number.isNaN(received)) return { state: "ok", hoursLeft: RESPONSE_HOURS };
+  const left = received + RESPONSE_HOURS * HOUR - now.getTime();
+  if (left <= 0) return { state: "missed", hoursLeft: 0 };
+  return { state: left <= RESPONSE_WARNING_HOURS * HOUR ? "soon" : "ok", hoursLeft: Math.max(1, Math.ceil(left / HOUR)) };
+}
+
+/** Now as the IST "YYYY-MM-DDTHH:mm" a datetime-local field uses. */
+export function istNowLocal(now: Date = new Date()): string {
+  const p = istParts(now);
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+
+/** A chosen follow-up time ("YYYY-MM-DDTHH:mm", IST) that is already in the past (decision D23; the server checks again). */
+export function isPastIst(value: string, now: Date = new Date()): boolean {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) && value < istNowLocal(now);
 }

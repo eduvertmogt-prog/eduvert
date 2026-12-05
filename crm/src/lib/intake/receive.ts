@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { query } from "@/lib/db/client";
 import { ingestSubmission } from "@/lib/db/intake";
 import { intakeSecret, verifyIntake, type IntakeSite } from "@/lib/intake/signature";
@@ -9,9 +10,10 @@ import { validateSubmission } from "@/lib/intake/validate";
  * Status codes are the contract with the website outboxes:
  *   201  saved (new case, existing case or flagged for review)      → the site marks it sent
  *   200  this submission ID was already saved                       → the site marks it sent
- *   202  held for correction: the details could not be filed        → the site marks it sent; the team's manager
- *        (an invalid phone, an unknown programme); kept as received     corrects it in the CRM (intake_held)
- *   400 / 413  the request itself cannot be processed (no submission ID, wrong site, not JSON, too large)
+ *   202  held for correction: the details could not be filed        → the site marks it sent; the team's Manager
+ *        (no valid phone, an unknown course, a bad submission ID);       corrects it in the CRM (intake_held), and a
+ *        kept as received                                               Founder adds an unknown course to the catalogue
+ *   400 / 413  the request is not a submission for this site at all (wrong site, not a JSON object, not JSON, too large)
  *                                                                   → the site stops retrying and reports it
  *   401  unknown site, bad signature or stale timestamp             → the site keeps retrying (a key can be fixed)
  *   503  the CRM could not save it just now                         → the site retries later
@@ -50,7 +52,13 @@ export async function receiveSubmission(request: Request, env: Record<string, st
   const checked = validateSubmission(raw, site as IntakeSite);
   if (!checked.ok) {
     if (!checked.hold) return reply({ status: 400, outcome: "invalid", field: checked.field });
-    submissionId = String((raw as { submissionId?: unknown }).submissionId ?? "").toLowerCase();
+    const given = String((raw as { submissionId?: unknown }).submissionId ?? "").toLowerCase();
+    if (checked.field === "submissionId") {
+      // Kept anyway, under a stable ID (the same request again is the same held enquiry), so nothing is lost (D45).
+      submissionId = stableId(site, request.headers.get("idempotency-key"), text);
+      return hold(site, submissionId, raw, checked.field, reply);
+    }
+    submissionId = given;
     if ((request.headers.get("idempotency-key") ?? "").toLowerCase() !== submissionId) return reply({ status: 400, outcome: "idempotency_key_mismatch" });
     return hold(site, submissionId, raw, checked.field, reply);
   }
@@ -70,6 +78,13 @@ export async function receiveSubmission(request: Request, env: Record<string, st
   }
 }
 
+/** A UUID for a submission that came without a valid one: from its idempotency key, or else from the body itself. */
+function stableId(site: string, key: string | null, body: string): string {
+  const source = key && /^[\x21-\x7e]{8,200}$/.test(key) ? `key:${key}` : `body:${body}`;
+  const hex = createHash("sha256").update(`eduvert-intake:${site}:${source}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 /** Keeps a submission whose details need correcting (see intake_held). The same submission again changes nothing. */
 async function hold(site: string, submissionId: string, raw: unknown, field: string, reply: (r: Reply) => Promise<Response>) {
   try {
@@ -80,18 +95,21 @@ async function hold(site: string, submissionId: string, raw: unknown, field: str
   }
 }
 
-/** What a manager is told about each problem. */
+/** What a Manager is told about each problem. */
 const PROBLEM: Record<string, string> = {
-  "contact.phone": "The phone number is not valid.",
-  "contact.phone_or_email": "There is no phone number or email address.",
+  "contact.phone": "The phone number is not a 10-digit Indian mobile number starting with 6, 7, 8 or 9.",
+  "contact.phone_missing": "There is no phone number. Every enquiry needs an Indian mobile number.",
   "contact.email": "The email address is not valid.",
-  "contact.name": "The name is missing or too long.",
-  "contact phone": "The phone number is not valid.",
-  "contact phone or email": "There is no valid phone or email.",
-  program: "The course or destination is not one the CRM knows.",
+  "contact.name": "The name is too long.",
+  "contact phone": "The phone number is not a 10-digit Indian mobile number starting with 6, 7, 8 or 9.",
+  "contact phone missing": "There is no phone number. Every enquiry needs an Indian mobile number.",
+  "contact email": "The email address is not valid.",
+  program: "The course or destination is not in the format the CRM expects.",
+  "program unknown": "This course or destination is not in the CRM's list yet. A Founder must add it before this enquiry can be filed.",
   "program kind and slug go together": "The course or destination is incomplete.",
   intake: "The intake is too long.",
-  submittedAt: "The submission time is impossible.",
+  submittedAt: "The submission time is missing, in the future, or more than 90 days old.",
+  submissionId: "The website sent no valid submission ID; the CRM gave it one so it is not lost.",
   student: "The student's details are incomplete.",
 };
 

@@ -23,5 +23,5 @@ async function Board({ searchParams }: { searchParams: SearchParams }) {
   const mine = rawScope === "mine";
   const viewerId = await viewerIdForRead();
   const [profile, board] = await Promise.all([requireProfile(), followUpBoard(mine ? "mine" : "all", viewerId, CURRENT_WORKSPACE)]);
-  return <BoardView board={board} mine={mine} viewer={{ id: profile.id, permissions: profile.permissions }} />;
+  return <BoardView board={board} mine={mine} viewer={{ id: profile.id, permissions: profile.permissions }} showTeam={profile.workspace === "all"} />;
 }

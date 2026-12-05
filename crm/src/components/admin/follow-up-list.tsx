@@ -16,7 +16,7 @@ import type { Tone } from "@/lib/crm/present";
 
 export type FollowItem = {
   id: string;
-  /** follow_ups.updated_at as text: the version Done and Move must carry. */
+  /** follow_ups.updated_at as text: the version Done and Reschedule must carry. */
   version: string;
   /** Only the lead's owner, or someone holding team.edit, may change a follow-up. */
   canEdit: boolean;
@@ -38,7 +38,7 @@ export type FollowItem = {
   stages?: TeamStage[];
   /** Null when the viewer does not see this lead in full: no Call or WhatsApp then. */
   whatsapp: string | null;
-  /** Short due text for the row ("Overdue 1d", "Today 5 pm") and the fuller one for the Move sheet. */
+  /** Short due text for the row ("Overdue 1d", "Today 5 pm") and the fuller one for the Reschedule sheet. */
   due: { text: string; tone: Tone };
   dueFull: string;
   /** The Mine scope already says who it is for. */
@@ -49,11 +49,11 @@ type RowConflict = { conflict: Conflict; retry: (version: string) => void };
 
 /**
  * One follow-up per row (76px on a phone, a table-like grid from 1024px):
- *   [check]  name                      [Move] [Call] [WhatsApp]
+ *   [check]  name                [Reschedule] [Call] [WhatsApp]
  *            Overdue 1d · note
  *            stage · who
  * The check is the primary path, "Log & done": it opens the same outcome sheet as the lead page, and saving records the call
- * and completes this follow-up in one statement. "Done, no call" and Move offer an 8-second Undo. Rows for leads you do
+ * and completes this follow-up in one statement. "Done, no call" and Reschedule offer an 8-second Undo. Rows for leads you do
  * not own are read-only and say who owns them.
  */
 export function FollowUpList({ items, fromQuery = "from=followups" }: { items: FollowItem[]; fromQuery?: string }) {
@@ -157,7 +157,7 @@ export function FollowUpList({ items, fromQuery = "from=followups" }: { items: F
     const previous = result.previous;
     const from = result.followUpVersion;
     toast.show({
-      text: `Follow-up with ${item.name} moved.`,
+      text: `Follow-up with ${item.name} rescheduled.`,
       action:
         previous?.dueAt !== undefined && from
           ? {
@@ -216,9 +216,9 @@ export function FollowUpList({ items, fromQuery = "from=followups" }: { items: F
                     </span>
                   </Link>
                   {item.canEdit ? (
-                    <Button variant="quiet" onClick={() => setMoving(item)} disabled={busy !== ""} aria-label={`Move follow-up for ${item.name}`} className="w-11 shrink-0 px-0 min-[400px]:w-auto min-[400px]:min-w-16 min-[400px]:px-2.5">
+                    <Button variant="quiet" onClick={() => setMoving(item)} disabled={busy !== ""} aria-label={`Reschedule follow-up for ${item.name}`} className="w-11 shrink-0 px-0 min-[400px]:w-auto min-[400px]:min-w-16 min-[400px]:px-2.5">
                       <Clock aria-hidden="true" className="h-[18px] w-[18px] text-ink-2 min-[400px]:hidden" strokeWidth={1.75} />
-                      <span className="hidden min-[400px]:inline">Move</span>
+                      <span className="hidden min-[400px]:inline">Reschedule</span>
                     </Button>
                   ) : (
                     <span aria-hidden="true" className="hidden w-16 shrink-0 lg:block" />

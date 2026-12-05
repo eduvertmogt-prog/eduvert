@@ -1,4 +1,17 @@
-/** Payment input checks (amounts in rupees, a bank or UPI reference). Pure: no I/O. */
+/** Payment kinds and input checks (amounts in rupees, a bank or UPI reference). Pure: no I/O, safe in client components. */
+
+/** One Token Deposit and one Complete Payment per case (decision Q28). */
+export type PaymentKind = "token_deposit" | "complete_payment";
+
+export const PAYMENT_KINDS: { value: PaymentKind; label: string }[] = [
+  { value: "token_deposit", label: "Token Deposit" },
+  { value: "complete_payment", label: "Complete Payment" },
+];
+
+export function paymentKindLabel(kind: string): string {
+  return PAYMENT_KINDS.find((item) => item.value === kind)?.label ?? (kind === "deposit" ? "Deposit" : kind === "instalment" ? "Instalment" : "Payment");
+}
+
 
 export function parseInrAmount(raw: string): number | null {
   const text = raw.trim().replace(/,/g, "");

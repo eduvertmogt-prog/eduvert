@@ -83,9 +83,3 @@ export function istLocalToUtc(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-export function daysSince(value: string | null | undefined, now = new Date()): number | null {
-  if (!value) return null;
-  const then = istDayRange(new Date(value)).start.getTime();
-  const today = istDayRange(now).start.getTime();
-  return Math.max(0, Math.round((today - then) / (24 * 60 * 60 * 1000)));
-}

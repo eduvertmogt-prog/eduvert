@@ -84,7 +84,7 @@ describe("password accounts", { skip: !enabled }, () => {
   test("only an admin may sign someone out everywhere or send a reset link; disabled members get no link", async () => {
     await c.query(`insert into auth_user (id, name, email, "emailVerified", "updatedAt") values ($1::uuid, 'Counsellor', $2, true, now()) on conflict do nothing`, [counsellor, `c-${RUN}@auth-qa.example.com`]);
     await c.query(`insert into auth_session (token, "userId", "expiresAt", "updatedAt") values ($1, $2::uuid, now() + interval '1 day', now()), ($3, $2::uuid, now() + interval '1 day', now())`, [`t1-${RUN}`, counsellor, `t2-${RUN}`]);
-    assert.equal((await admin.revokeSessionsRecord(counsellor, counsellor)), "forbidden");
+    assert.equal((await admin.revokeSessionsRecord(counsellor, founder)), "forbidden", "a Counsellor cannot sign anyone else out");
     assert.equal((await admin.revokeSessionsRecord(founder, counsellor)), "saved");
     assert.equal((await c.query(`select 1 from auth_session where "userId" = $1::uuid`, [counsellor])).length, 0);
     assert.deepEqual(await admin.passwordResetTarget(counsellor, founder), { outcome: "forbidden", email: null });
