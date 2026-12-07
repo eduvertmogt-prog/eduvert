@@ -4,6 +4,9 @@
   "name": "eduvert-outbox-scheduler",
   "main": "src/index.mjs",
   "compatibility_date": "2026-11-01",
+  // The drain URLs are the websites' workers.dev addresses: without this flag a fetch to another Worker on the same
+  // workers.dev subdomain never reaches it.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "triggers": { "crons": ["*/5 * * * *"] },
   "observability": { "enabled": true },
