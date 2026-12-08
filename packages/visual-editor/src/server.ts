@@ -849,7 +849,8 @@ export async function mediaResponse(key: string) {
 
 export async function listStaff() {
   return query<{ id: string; email: string; name: string; role: Role; active: boolean; crm_user_id: string | null; has_password: boolean }>(
-    `select id::text, email, name, role, active, crm_user_id, password_hash is not null as has_password from ve_staff order by name`,
+    // `hidden` rows are a Founder's break-glass account (set only in the database); they never appear in the Access list.
+    `select id::text, email, name, role, active, crm_user_id, password_hash is not null as has_password from ve_staff where not hidden order by name`,
   )
 }
 
@@ -858,6 +859,9 @@ export async function setStaffAccess(actor: Staff, email: unknown, name: unknown
   if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, "Enter the person's CRM email address.")
   if (role !== "editor" && role !== "publisher" && role !== "admin") throw new HttpError(400, "Choose editor, publisher or admin.")
   const [self] = await query<{ id: string }>(`select id::text from ve_staff where lower(email) = lower($1)`, [email])
+  // A hidden break-glass account (set only in the database) can't be changed through the editor's Access screen.
+  const [hidden] = await query<{ one: number }>(`select 1 as one from ve_staff where lower(email) = lower($1) and hidden`, [email])
+  if (hidden) throw new HttpError(404, "No editor account with that email.")
   if (self?.id === actor.id && (role !== "admin" || active === false)) throw new HttpError(400, "You can't remove your own admin access.")
   await query(
     `insert into ve_staff (email, name, role, active) values ($1, $2, $3, $4)

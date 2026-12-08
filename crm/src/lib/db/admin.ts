@@ -206,8 +206,8 @@ export async function teamAdminData(viewerId: string): Promise<TeamAdminData> {
            'manageable', crm_can_manage((select id from me), p.id)
          ) order by p.is_active desc, case p.crm_role when 'founder' then 0 when 'sales_manager' then 1 else 2 end, p.name)
          from profiles p
-         where (select founder from me) or p.id = (select id from me)
-           or exists (select 1 from profile_teams pt where pt.profile_id = p.id and crm_in_team((select id from me), pt.team_id))
+         where not p.hidden and ((select founder from me) or p.id = (select id from me)
+           or exists (select 1 from profile_teams pt where pt.profile_id = p.id and crm_in_team((select id from me), pt.team_id)))
        ), '[]'::json),
        'roleDefaults', coalesce((select json_object_agg(role, grants) from (
          select r.role::text as role, json_object_agg(r.key, r.granted) as grants from crm_role_permissions r group by r.role
@@ -216,7 +216,7 @@ export async function teamAdminData(viewerId: string): Promise<TeamAdminData> {
          select json_agg(json_build_object('id', i.id::text, 'email', i.email, 'name', i.name, 'role', i.crm_role::text, 'created_at', i.created_at,
            'expires_at', i.expires_at, 'created_by_name', coalesce(cp.name, 'Setup'), 'state', case when i.expires_at <= now() then 'expired' else 'open' end,
            'teams', coalesce(i.team_ids, '{}'), 'emailFailed', i.email_failed_at is not null) order by i.created_at desc)
-         from crm_invitations i left join profiles cp on cp.id = i.created_by
+         from crm_invitations i left join profiles cp on cp.id = i.created_by and not cp.hidden
          where i.revoked_at is null and i.accepted_at is null and crm_can_manage_invitation((select id from me), i.id)
        ), '[]'::json),
        'history', coalesce((
@@ -224,10 +224,11 @@ export async function teamAdminData(viewerId: string): Promise<TeamAdminData> {
            select c.id::text, c.created_at, coalesce(a.name, 'Setup') as actor_name, c.change_kind, t.name as target_name, c.target_role::text as target_role,
              c.permission_key, c.old_value, c.new_value, i.email as invitation_email, c.team_id
            from crm_permission_changes c
-           left join profiles a on a.id = c.actor_id
-           left join profiles t on t.id = c.target_user_id
+           left join profiles a on a.id = c.actor_id and not a.hidden
+           left join profiles t on t.id = c.target_user_id and not t.hidden
            left join crm_invitations i on i.id = c.target_invitation_id
-           where (select founder from me) or c.actor_id = (select id from me) or (c.target_user_id is not null and crm_can_manage((select id from me), c.target_user_id))
+           where not exists (select 1 from profiles h where h.id = c.target_user_id and h.hidden)
+             and ((select founder from me) or c.actor_id = (select id from me) or (c.target_user_id is not null and crm_can_manage((select id from me), c.target_user_id)))
            order by c.created_at desc
            limit 100
          ) h

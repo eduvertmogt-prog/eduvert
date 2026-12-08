@@ -742,10 +742,10 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
              from follow_ups fu, one where fu.lead_id = $1::uuid and one.access = 'full'
            ) f
          ), '[]'::json) as follow_ups,
-         coalesce((select json_agg(json_build_object('id', id::text, 'name', name) order by name) from profiles where exists (select 1 from one)), '[]'::json) as names,
+         coalesce((select json_agg(json_build_object('id', id::text, 'name', name) order by name) from profiles where not hidden and exists (select 1 from one)), '[]'::json) as names,
          coalesce((
            select json_agg(json_build_object('id', id::text, 'name', name, 'role', crm_role::text) order by name)
-           from profiles where is_active and exists (select 1 from one where access in ('full', 'summary'))
+           from profiles where not hidden and is_active and exists (select 1 from one where access in ('full', 'summary'))
              and crm_in_team(profiles.id, (select team_id from one))
          ), '[]'::json) as team,
          (
