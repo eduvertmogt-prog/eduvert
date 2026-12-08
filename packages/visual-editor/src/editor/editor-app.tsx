@@ -1164,7 +1164,7 @@ function ReviewPanel({
     const run = async () => {
       const reports = []
       for (const path of paths) {
-        const r = await runChecks({ path, draftQuery: pairing(state).draft, widths: SITE.checkWidths, draft: state.draft, live: state.published, edited: editedIds(null, state.draft), onProgress: (t) => !cancelled && setProgress(paths.length > 1 ? `${path}: ${t}` : t) })
+        const r = await runChecks({ path, draftQuery: pairing(state).draft, widths: SITE.checkWidths, draft: state.draft, live: state.published, edited: editedIds(null, state.draft), declared: state.kind === "post" ? Object.keys(POST_RULES.elements ?? {}) : [], onProgress: (t) => !cancelled && setProgress(paths.length > 1 ? `${path}: ${t}` : t) })
         reports.push(paths.length > 1 ? { ...r, issues: r.issues.map((i) => ({ ...i, label: `${i.label} (on ${path})` })) } : r)
       }
       const [first, ...rest] = reports

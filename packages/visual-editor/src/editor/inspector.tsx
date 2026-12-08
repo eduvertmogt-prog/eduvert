@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useState, type ReactNode } from "react"
 import type { Device, LookStyle, PageDoc } from "../schema"
 import { parseColor } from "../color"
 import { POST_BLOCK_LABEL, TEXT_BLOCKS, type PostBlockKind } from "../post"
@@ -98,20 +98,30 @@ function NumberInput({ value, placeholder, onChange, step = 1, min, max, unit = 
 
 function ColourInput({ value, placeholder, onChange }: { value: string | undefined; placeholder: string; onChange(value: string | null): void }) {
   const shown = value ?? placeholder
+  // What is being typed, until it is a whole colour: without this, "#", "#e"… were thrown away on every keystroke, so a
+  // colour could only be pasted, never typed.
+  const [typing, setTyping] = useState<string | null>(null)
   return (
     <span className="vex-colour">
       <span className="vex-colour-row">
         <input type="color" value={/^#[0-9a-f]{6}$/i.test(shown) ? shown : "#ffffff"} onChange={(event) => onChange(event.target.value)} aria-label="Pick a colour" />
         <input
           type="text"
-          value={value ?? ""}
+          value={typing ?? value ?? ""}
           placeholder={placeholder || "none"}
           maxLength={11}
+          aria-label="Colour code, for example #1769c2"
           onChange={(event) => {
             const v = event.target.value.trim().toLowerCase()
-            if (v === "") onChange(null)
-            else if (/^#[0-9a-f]{6}$/.test(v) || v === "transparent") onChange(v)
+            if (v === "") {
+              setTyping(null)
+              onChange(null)
+            } else if (/^#[0-9a-f]{6}$/.test(v) || v === "transparent") {
+              setTyping(null)
+              onChange(v)
+            } else setTyping(event.target.value)
           }}
+          onBlur={() => setTyping(null)}
         />
         {value ? (
           <button type="button" className="vex-link" onClick={() => onChange(null)}>

@@ -7,6 +7,7 @@ import { codedPost } from "../site-server"
 import { postFromDoc, POST_RULES } from "./post"
 import { unfinishedContent, type Unfinished } from "./unfinished"
 import { crmCheckOutcome, crmMemberActive, crmSessionStep } from "./crm-link"
+import { can, ROLE_CAPS, type Capability, type Role } from "./roles"
 
 /**
  * Visual editor, server side. Shared by both sites (packages/visual-editor).
@@ -78,13 +79,7 @@ const mediaStore = {
 
 /* ---------- staff, roles, permissions ---------- */
 
-export type Role = "editor" | "publisher" | "admin"
-export type Capability = "edit" | "publish" | "pages" | "staff"
-const ROLE_CAPS: Record<Role, Capability[]> = {
-  editor: ["edit"],
-  publisher: ["edit", "publish", "pages"],
-  admin: ["edit", "publish", "pages", "staff"],
-}
+export { can, ROLE_CAPS, type Capability, type Role }
 export interface Staff {
   id: string
   email: string
@@ -93,7 +88,6 @@ export interface Staff {
   caps: Capability[]
   via: "password" | "crm"
 }
-export const can = (staff: Staff | null | undefined, cap: Capability) => Boolean(staff && ROLE_CAPS[staff.role]?.includes(cap))
 /** @deprecated kept for older call sites */
 export const canPublish = (staff: Staff | null) => can(staff, "publish")
 

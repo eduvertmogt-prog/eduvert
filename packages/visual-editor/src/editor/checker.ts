@@ -504,6 +504,10 @@ export async function runChecks(options: {
   live: PageDoc | null
   /** Which editor ids have edits (problems on them are attributed to the edit). */
   edited: Set<string>
+  /** Fields the document's own rules define (a post's title, summary, category, date). They are part of the document,
+   * not of the page's code, and a site may show some only while editing (the summary feeds the blog list and search),
+   * so not finding one on the published page never means the edit is unmatched. */
+  declared?: string[]
   onProgress?: (text: string) => void
 }): Promise<CheckReport> {
   const started = performance.now()
@@ -635,11 +639,12 @@ export async function runChecks(options: {
   }
 
   // Empty text and edits that no longer match anything (checked once, not per device).
+  const declared = new Set(options.declared ?? [])
   for (const [id, element] of Object.entries(options.draft.elements)) {
     if (element.text !== undefined && !element.text.trim()) {
       issues.push({ severity: "block", kind: "empty", device: "desktop", width: options.widths.desktop, id, label: id, message: "This text is empty.", fix: fixFor.empty })
     }
-    if (!seenIds.has(id)) {
+    if (!seenIds.has(id) && !declared.has(id)) {
       issues.push({ severity: "warn", kind: "orphan", device: "desktop", width: options.widths.desktop, id, label: id, message: "This edit no longer matches anything on the page.", fix: fixFor.orphan })
     }
   }
