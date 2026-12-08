@@ -7,7 +7,7 @@ import { convertBlockText, POST_RULES, type PostBlockKind } from "../post"
 import { DocError, emptyDoc, effectiveRules, ruleFor, validateDoc, type Device, type ListItem, type PageDoc } from "../schema"
 import { CSS_RULES, LIBRARY, SITE, SITE_RULES } from "../../site"
 import { Canvas, friendlyLabel, type GeometryChange } from "./canvas"
-import { runChecks, type CheckReport, type Issue } from "./checker"
+import { reportForRecord, runChecks, type CheckReport, type Issue } from "./checker"
 import {
   addItem,
   addSection,
@@ -1174,7 +1174,7 @@ function ReviewPanel({
       .then(async (r) => {
         if (cancelled) return
         setReport(r)
-        const next = await api<PageState>("/edit/api/check", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev, report: r }) })
+        const next = await api<PageState>("/edit/api/check", { method: "POST", body: JSON.stringify({ key: state.key, rev: state.rev, report: reportForRecord(r) }) })
         onState(next)
       })
       .catch((e) => !cancelled && setError((e as Error).message))

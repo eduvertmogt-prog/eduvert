@@ -473,7 +473,9 @@ export async function recordCheck(staff: Staff, info: DocInfo, rev: number, repo
   if (r?.version !== CHECKER_VERSION || !Array.isArray(r.issues) || !Array.isArray(r.devices)) throw new HttpError(400, "Run the checks again (the checker was updated).")
   const issues = r.issues as { severity?: unknown }[]
   const blocking = issues.filter((i) => i?.severity === "block").length
-  const warnings = issues.filter((i) => i?.severity === "warn").length
+  // A stored report keeps only examples of the coded design's own problems (editor/checker.ts reportForRecord).
+  const omitted = Number.isInteger((r as { preexistingOmitted?: unknown }).preexistingOmitted) ? Math.max(0, (r as { preexistingOmitted: number }).preexistingOmitted) : 0
+  const warnings = issues.filter((i) => i?.severity === "warn").length + omitted
   const devices = (r.devices as unknown[]).filter((d) => typeof d === "string")
   if (!["desktop", "tablet", "mobile"].every((d) => devices.includes(d))) throw new HttpError(400, "Checks must cover desktop, tablet and mobile.")
   const state = await pageState(info)

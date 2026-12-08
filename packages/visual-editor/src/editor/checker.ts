@@ -43,6 +43,26 @@ export interface CheckReport {
   ranAt: string
   durationMs: number
   stats: { texts: number; controls: number; boxes: number }
+  /** In a stored report only: the coded design's own problems left out of `issues` (see reportForRecord). */
+  preexistingOmitted?: number
+}
+
+/** How many of the coded design's own problems a stored report keeps as examples. */
+export const RECORD_PREEXISTING_EXAMPLES = 40
+
+/**
+ * The report as stored with the publishing record (the editor still shows the full report). Every issue an edit causes
+ * is kept; the coded design's own problems are kept as a few examples and a count. A shared design checked on every
+ * page that uses it (7 country pages: hundreds of those) otherwise made the record too large to store, and a design
+ * that can't record its check can never be published.
+ */
+export function reportForRecord(report: CheckReport): CheckReport {
+  const trim = (i: Issue): Issue => ({ ...i, label: i.label.slice(0, 200), message: i.message.slice(0, 400), fix: i.fix.slice(0, 400) })
+  const own = report.issues.filter((i) => !i.preexisting)
+  const old = report.issues.filter((i) => i.preexisting)
+  const examples = old.slice(0, RECORD_PREEXISTING_EXAMPLES)
+  const omitted = old.length - examples.length
+  return { ...report, issues: [...own, ...examples].map(trim), ...(omitted > 0 ? { preexistingOmitted: omitted } : {}) }
 }
 
 const HEIGHTS: Record<CheckDevice, number> = { desktop: 900, tablet: 1180, mobile: 844 }
