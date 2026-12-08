@@ -1,4 +1,5 @@
-import type { PostBlock, PostBlockKind } from "./post"
+import { POST_RULES, type PostBlock, type PostBlockKind } from "./post"
+import { validateDoc, type SiteRules } from "./schema"
 
 /**
  * Importing existing articles as editor posts (run once per site, see each site's scripts/import-posts-to-editor.ts).
@@ -181,4 +182,93 @@ export function innerHtmlByClass(html: string, className: string): string | null
     if (depth === 0) return html.slice(open.index + open[0].length, m.index)
   }
   return null
+}
+
+/* ---------- writing imported posts straight to a site's editor database ---------- */
+
+const POST_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+){0,24}$/
+
+export interface ImportPost {
+  slug: string
+  title: string
+  doc: unknown
+}
+
+export interface ImportResult {
+  total: number
+  /** Addresses already in the editor (including posts in the bin): left exactly as they are. */
+  alreadyThere: string[]
+  toImport: string[]
+  imported: number
+}
+
+/**
+ * Imports posts the way the editor's own "new post" does (server.ts createDoc: the same checks, `validateDoc` with the
+ * post rules, the same two rows) but straight into the site's database. Production editors sign in only through the CRM,
+ * so a script can't use the API route `editorClient` calls; this is the production path.
+ *
+ * - Every post is checked before anything is written: one invalid post stops the run and nothing changes.
+ * - One transaction; an address that is already in the editor is skipped (`on conflict do nothing`), so running it again
+ *   creates no duplicates and never overwrites a post staff have edited.
+ * - Posts are drafts: visitors keep the coded article until staff publish an edit. `write: false` is a dry run.
+ */
+export async function importPostsToDatabase(options: {
+  url: string
+  staffEmail: string
+  postPrefix: string
+  posts: ImportPost[]
+  rules: { site: SiteRules; docs: Record<string, unknown> }
+  write: boolean
+}): Promise<ImportResult> {
+  const seen = new Set<string>()
+  const prepared = options.posts.map((p) => {
+    const key = `page:${options.postPrefix}/${p.slug}`
+    if (!POST_SLUG.test(p.slug) || p.slug.length > 140) throw new Error(`${p.slug}: the address doesn't fit the editor's rules.`)
+    if (p.title.trim().length < 3 || p.title.length > 140) throw new Error(`${p.slug}: the title must be 3 to 140 characters.`)
+    if (options.rules.docs[key]) throw new Error(`${p.slug}: that address belongs to one of the site's fixed pages.`)
+    if (seen.has(key)) throw new Error(`${p.slug}: listed twice.`)
+    seen.add(key)
+    try {
+      return { key, title: p.title.trim(), doc: validateDoc(p.doc, options.rules.site, POST_RULES) }
+    } catch (error) {
+      throw new Error(`${p.slug}: ${(error as Error).message}`)
+    }
+  })
+  const { Pool, neonConfig } = await import("@neondatabase/serverless")
+  if (typeof WebSocket !== "undefined") neonConfig.webSocketConstructor = WebSocket
+  const pool = new Pool({ connectionString: options.url })
+  const client = await pool.connect()
+  try {
+    const staff = (await client.query(`select id from ve_staff where lower(email) = lower($1) and active`, [options.staffEmail])).rows[0] as { id: string } | undefined
+    if (!staff) throw new Error(`No active editor account for ${options.staffEmail}.`)
+    const rows = (await client.query(`select path from ve_pages where path = any($1::text[])`, [prepared.map((p) => p.key)])).rows as { path: string }[]
+    const there = new Set(rows.map((r) => r.path))
+    const todo = prepared.filter((p) => !there.has(p.key))
+    const result: ImportResult = { total: prepared.length, alreadyThere: [...there].sort(), toImport: todo.map((p) => p.key), imported: 0 }
+    if (!options.write) return result
+    await client.query("begin")
+    try {
+      for (const p of todo) {
+        const r = await client.query(
+          `with made as (
+             insert into ve_pages (path, kind, title, draft, draft_rev, draft_updated_at, draft_updated_by, created_by)
+             values ($1, 'post', $2, $3::jsonb, 1, now(), $4, $4)
+             on conflict (path) do nothing
+             returning path)
+           insert into ve_versions (path, kind, doc, rev, created_by, note)
+           select path, 'draft', $3::jsonb, 1, $4, 'Imported' from made returning path`,
+          [p.key, p.title, JSON.stringify(p.doc), staff.id],
+        )
+        result.imported += r.rowCount ?? 0
+      }
+      await client.query("commit")
+    } catch (error) {
+      await client.query("rollback").catch(() => undefined)
+      throw error
+    }
+    return result
+  } finally {
+    client.release()
+    await pool.end()
+  }
 }

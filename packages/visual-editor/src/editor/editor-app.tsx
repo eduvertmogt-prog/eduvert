@@ -261,6 +261,11 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
   const [stage, setStage] = useState({ width: 1000, height: 700 })
   const [interact, setInteract] = useState(false)
   const [nav, setNav] = useState<{ id: string; label: string; kind: string; depth: number; auto: boolean }[]>([])
+  /** The frame load that `nav` was settled for. Unmatched edits are only judged against a finished, settled scan of the
+   * current page: while a page loads, `nav` is empty or still the previous page's, which made every edit look unmatched. */
+  const [navFor, setNavFor] = useState(-1)
+  const frameKeyRef = useRef(frameKey)
+  frameKeyRef.current = frameKey
   const [filter, setFilter] = useState("")
   const [review, setReview] = useState(false)
   const [picker, setPicker] = useState<null | ((src: string, alt: string) => void)>(null)
@@ -586,13 +591,24 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
     c.interactive = interact
     frameDoc.addEventListener("keydown", onKey)
     applyToCanvas(docRef.current, savedRef.current)
-    const items: typeof nav = []
-    frameDoc.querySelectorAll<HTMLElement>("[data-ve]").forEach((el) => {
-      let depth = 0
-      for (let p = el.parentElement?.closest("[data-ve]"); p; p = p.parentElement?.closest("[data-ve]")) depth++
-      items.push({ id: el.dataset.ve!, label: friendlyLabel(el), kind: el.tagName === "IMG" ? "image" : el.dataset.veKind ?? (el.dataset.veT !== undefined ? "text" : "box"), depth, auto: el.dataset.veA !== undefined })
-    })
-    setNav(items)
+    const scan = () => {
+      const items: typeof nav = []
+      frameDoc.querySelectorAll<HTMLElement>("[data-ve]").forEach((el) => {
+        let depth = 0
+        for (let p = el.parentElement?.closest("[data-ve]"); p; p = p.parentElement?.closest("[data-ve]")) depth++
+        items.push({ id: el.dataset.ve!, label: friendlyLabel(el), kind: el.tagName === "IMG" ? "image" : el.dataset.veKind ?? (el.dataset.veT !== undefined ? "text" : "box"), depth, auto: el.dataset.veA !== undefined })
+      })
+      return items
+    }
+    setNav(scan())
+    // Client components can add editable parts just after load: scan once more when the page has settled, and only then
+    // let the panel judge which saved edits match nothing (see `orphans`). A newer load (or a closed frame) cancels this.
+    const loadKey = frameKeyRef.current
+    window.setTimeout(() => {
+      if (frameKeyRef.current !== loadKey || iframe.current?.contentDocument !== frameDoc) return
+      setNav(scan())
+      setNavFor(loadKey)
+    }, 700)
     if (restoreScroll.current) iframe.current?.contentWindow?.scrollTo(0, restoreScroll.current)
     // "item:<list>|<key>": a list item that was just added or duplicated: select its first text (or the item).
     if (selected?.startsWith("item:")) {
@@ -798,9 +814,12 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
 
   const banner = stateOf(state, dirty)
   const orphans = useMemo(() => {
+    // Only once the current page has loaded and settled, and only if it rendered editable parts at all (a page that
+    // failed to load says nothing about which edits still match).
+    if (navFor !== frameKey || nav.length === 0) return []
     const present = new Set(nav.map((n) => n.id))
     return Object.keys(doc.elements).filter((id) => !present.has(id))
-  }, [doc, nav])
+  }, [doc, nav, navFor, frameKey])
   const shownNav = useMemo(() => {
     const q = filter.trim().toLowerCase()
     return nav.filter((n) => (q ? n.label.toLowerCase().includes(q) : !n.auto || n.kind === "text" || n.kind === "image")).slice(0, 400)
@@ -929,8 +948,13 @@ function Editor({ staff, onSignedOut }: { staff: Staff; onSignedOut(): void }) {
                   type="button"
                   className="vex-link"
                   onClick={() => {
+                    // Check each one against the page as it is now: only edits with no element on the loaded page go.
+                    const frameDoc = iframe.current?.contentDocument
+                    if (!frameDoc || navFor !== frameKey) return
+                    const gone = orphans.filter((id) => !frameDoc.querySelector(`[data-ve="${CSS.escape(id)}"]`))
+                    if (!gone.length) return
                     const elements = { ...doc.elements }
-                    orphans.forEach((id) => delete elements[id])
+                    gone.forEach((id) => delete elements[id])
                     change({ ...doc, elements }, "Removed edits that no longer match")
                   }}
                 >
