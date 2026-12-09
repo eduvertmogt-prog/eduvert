@@ -28,6 +28,12 @@ export type SubmissionInput = {
     "page_url" | "referrer" | "cta" | "utm_source" | "utm_medium" | "utm_campaign" | "utm_content" | "utm_term" | "utm_id"
     | "gclid" | "gbraid" | "wbraid" | "fbclid" | "fbp" | "fbc", string
   >>;
+  /** The two-step lead form's step 2: each question with the answers chosen, as the visitor saw them. Kept in `raw`. */
+  answers?: { question: string; answer: string }[] | null;
+  /** The two-step lead form: true once step 2 is finished, false for a name and number only. Kept in `raw`. */
+  formComplete?: boolean | null;
+  /** The two-step lead form: for a step 2 sent after its step 1 had already gone, step 1's submission ID (same case). */
+  continuesSubmission?: string | null;
   consent?: { given: boolean; textVersion?: string } | null;
   client?: { ipHash?: string; userAgent?: string } | null;
 };
@@ -62,6 +68,9 @@ export async function ingestSubmission(input: SubmissionInput): Promise<IngestRe
     message: input.message ?? null,
     preferred_time: input.preferredTime ?? null,
     attribution: input.attribution ?? {},
+    answers: input.answers ?? null,
+    form_complete: input.formComplete ?? null,
+    continues_submission: input.continuesSubmission ?? null,
     consent: input.consent ? { given: input.consent.given, text_version: input.consent.textVersion ?? null } : null,
     client: input.client ? { ip_hash: input.client.ipHash ?? null, user_agent: input.client.userAgent ?? null } : null,
   };

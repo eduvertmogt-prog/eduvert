@@ -142,6 +142,10 @@ export type CaseSubmission = {
   intake: string | null;
   message: string | null;
   preferredTime: string | null;
+  /** The two-step lead form's step 2 answers (question and the answers chosen), when the form sent them. */
+  answers: { question: string; answer: string }[];
+  /** The two-step lead form: false when the visitor gave a name and number and left before step 2. Null for other forms. */
+  formComplete: boolean | null;
   attribution: Record<string, string>;
   /** The notice and consent record exactly as received (true, false, or none sent). Never a marketing opt-in. */
   consent: boolean | null;
@@ -219,6 +223,10 @@ function caseInfoOf(value: unknown): CaseInfo {
         intake: nullableText(row.intake),
         message: nullableText(row.message),
         preferredTime: nullableText(row.preferred_time),
+        answers: asRecords(row.answers)
+          .map((answer) => ({ question: String(answer.question ?? ""), answer: String(answer.answer ?? "") }))
+          .filter((answer) => answer.question && answer.answer),
+        formComplete: row.form_complete === true ? true : row.form_complete === false ? false : null,
         attribution,
         consent: row.consent == null ? null : row.consent === true,
         consentVersion: nullableText(row.consent_text_version),
@@ -778,7 +786,8 @@ export async function getLead(id: string, viewerId: string, queue: { source: Det
              from (
                select id::text, site, form_id, intent, submitted_at, outcome, contact_name, contact_phone, contact_email, student_name, channel,
                  (select p.name from profiles p where p.id = submissions.entered_by) as entered_by_name,
-                 relationship, program_label, intake, message, preferred_time, consent, consent_text_version, page_url, referrer, cta, utm_source, utm_medium,
+                 relationship, program_label, intake, message, preferred_time, raw->'answers' as answers, raw->'form_complete' as form_complete,
+                 consent, consent_text_version, page_url, referrer, cta, utm_source, utm_medium,
                  utm_campaign, utm_content, utm_term, utm_id, gclid, gbraid, wbraid, fbclid
                from submissions where lead_id = one.id order by submitted_at desc limit 50
              ) sub) end,

@@ -43,6 +43,7 @@ export function CompleteDetails({
   needName,
   needEmail,
   needStudent,
+  leftForm = false,
 }: {
   leadId: string;
   version: string;
@@ -51,16 +52,30 @@ export function CompleteDetails({
   needName: boolean;
   needEmail: boolean;
   needStudent: boolean;
+  /** Opened by the website's two-step form, whose visitor left after step 1. That form asks for no email. */
+  leftForm?: boolean;
 }) {
   const { busy, error, run } = useRun();
   const [open, setOpen] = useState(false);
   return (
     <div role="note" className="mb-3 grid gap-2 rounded-lg border border-line-strong bg-sidebar p-3 text-[13px] leading-[18px] text-ink" data-testid="incomplete-panel">
-      <p className="font-semibold text-ink">Incomplete: saved with a phone number only</p>
-      <p className="text-ink-2">
-        Still needed: {[needName ? "their name" : null, needEmail ? "an email address" : null, needStudent ? "the student’s name" : null].filter(Boolean).join(", ") || "nothing"}.{" "}
-        {isOwner ? "Ask on the call, then mark it complete." : `${ownerName ?? "Whoever claims it"} completes it once they have them.`}
-      </p>
+      {leftForm ? (
+        <>
+          <p className="font-semibold text-ink">Incomplete: left the website form after step 1</p>
+          <p className="text-ink-2">
+            They gave a name and WhatsApp number but did not answer the questions.{" "}
+            {isOwner ? "Ask them on the call, add an email if they give one, then mark it complete." : `${ownerName ?? "Whoever claims it"} completes it after the call.`}
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="font-semibold text-ink">Incomplete: saved with a phone number only</p>
+          <p className="text-ink-2">
+            Still needed: {[needName ? "their name" : null, needEmail ? "an email address" : null, needStudent ? "the student’s name" : null].filter(Boolean).join(", ") || "nothing"}.{" "}
+            {isOwner ? "Ask on the call, then mark it complete." : `${ownerName ?? "Whoever claims it"} completes it once they have them.`}
+          </p>
+        </>
+      )}
       {isOwner && !open ? (
         <div>
           <Button variant="secondary" size="s" onClick={() => setOpen(true)} data-testid="complete-details">
@@ -83,6 +98,7 @@ export function CompleteDetails({
         >
           {needName ? <InputField name="name" label="Name of the person who got in touch" required minLength={2} maxLength={120} autoComplete="off" /> : null}
           {needEmail ? <InputField name="email" type="email" label="Email" required inputMode="email" autoCapitalize="none" spellCheck={false} autoComplete="off" /> : null}
+          {leftForm && !needEmail ? <InputField name="email" type="email" label="Email (optional)" inputMode="email" autoCapitalize="none" spellCheck={false} autoComplete="off" /> : null}
           {needStudent ? <InputField name="studentName" label="Student’s name" required minLength={2} maxLength={120} autoComplete="off" /> : null}
           {error ? (
             <p role="alert" className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-[14px] leading-5 text-danger">

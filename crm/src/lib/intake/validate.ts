@@ -91,6 +91,29 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
     if (value) attribution[key] = value;
   }
 
+  // The two-step lead form: each step 2 question with the answers chosen, as the visitor saw them, and whether the
+  // visitor finished step 2 (false: they gave a name and number, then left).
+  let answers: SubmissionInput["answers"] = null;
+  if (body.answers != null) {
+    if (!Array.isArray(body.answers) || body.answers.length > 12) return { ok: false, field: "answers" };
+    answers = [];
+    for (const item of body.answers) {
+      const a = record(item);
+      const question = str(a?.question).replace(/\s+/g, " ");
+      const answer = str(a?.answer).replace(/\s+/g, " ");
+      if (!a || !question || !answer || question.length > 120 || answer.length > 300) return { ok: false, field: "answers" };
+      answers.push({ question, answer });
+    }
+  }
+  if (body.formComplete != null && typeof body.formComplete !== "boolean") return { ok: false, field: "formComplete" };
+  const formComplete = typeof body.formComplete === "boolean" ? body.formComplete : null;
+  // A step 2 sent after its step 1 had already gone names step 1, so the CRM files both on one case.
+  let continuesSubmission: string | null = null;
+  if (body.continuesSubmissionId != null) {
+    continuesSubmission = str(body.continuesSubmissionId).toLowerCase();
+    if (!UUID.test(continuesSubmission) || continuesSubmission === submissionId) return { ok: false, field: "continuesSubmissionId" };
+  }
+
   let consent: SubmissionInput["consent"] = null;
   if (body.consent != null) {
     const c = record(body.consent);
@@ -120,6 +143,9 @@ function check(raw: unknown, site: "dm" | "sa", now: number): { ok: true; value:
       message: message || null,
       preferredTime: preferredTime || null,
       attribution,
+      answers,
+      formComplete,
+      continuesSubmission,
       consent,
       client,
     },

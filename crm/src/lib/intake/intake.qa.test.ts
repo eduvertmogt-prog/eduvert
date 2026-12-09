@@ -94,6 +94,21 @@ describe("signatures (no database)", () => {
     const withSession = validateSubmission({ ...body("sa"), liveClassSessionId: "not-a-uuid" }, "sa");
     assert.ok(withSession.ok && !("liveClassSessionId" in withSession.value));
   });
+  test("the two-step lead form's answers and step 2 flag are kept; a malformed list is held, never dropped", () => {
+    const answers = [{ question: "Where would you like to study?", answer: "UK, Canada" }, { question: "What would you like to study?", answer: "Master's" }];
+    const ok = validateSubmission({ ...body("sa"), formId: "lead-form", answers, formComplete: true }, "sa");
+    assert.ok(ok.ok && ok.value.formComplete === true && ok.value.answers?.length === 2 && ok.value.answers[0].answer === "UK, Canada");
+    const stepOne = validateSubmission({ ...body("dm"), formId: "lead-form", formComplete: false }, "dm");
+    assert.ok(stepOne.ok && stepOne.value.formComplete === false && stepOne.value.answers === null);
+    const other = validateSubmission(body("dm"), "dm");
+    assert.ok(other.ok && other.value.formComplete === null && other.value.answers === null, "other forms are unchanged");
+    assert.deepEqual(validateSubmission({ ...body("sa"), answers: [{ question: "Q", answer: "" }] }, "sa"), { ok: false, field: "answers", hold: true });
+    assert.deepEqual(validateSubmission({ ...body("sa"), answers: "UK" }, "sa"), { ok: false, field: "answers", hold: true });
+    assert.deepEqual(validateSubmission({ ...body("sa"), formComplete: "yes" }, "sa"), { ok: false, field: "formComplete", hold: true });
+    const late = validateSubmission({ ...body("dm"), formComplete: true, continuesSubmissionId: "6F1C2B0E-3D4A-4B5C-8D6E-7F8091A2B3C4" }, "dm");
+    assert.ok(late.ok && late.value.continuesSubmission === "6f1c2b0e-3d4a-4b5c-8d6e-7f8091a2b3c4");
+    assert.deepEqual(validateSubmission({ ...body("dm"), continuesSubmissionId: "nope" }, "dm"), { ok: false, field: "continuesSubmissionId", hold: true });
+  });
 });
 
 describe("intake API against the database", { skip: !enabled }, () => {
@@ -219,6 +234,118 @@ describe("intake API against the database", { skip: !enabled }, () => {
     assert.deepEqual(sub, { consent: true, consent_text_version: "respond-only-v1", program_label: "Brand New Course" }, "the notice record as the website sent it");
     const note = (await c.query<{ note: string }>(`select note from lead_activities where lead_id = $1::uuid and activity_type = 'held_filed'`, [filed.o_lead]))[0].note;
     assert.match(note, /given \(respond-only-v1\)/);
+  });
+
+  test("a lead-form enquiry keeps its answers with the submission, and a step 1 only one says so", async () => {
+    const answers = [{ question: "Which course interests you?", answer: "SEM & Performance Marketing" }, { question: "How would you like to learn?", answer: "Live online" }];
+    const done = body("dm", { formId: "lead-form", contact: { name: `${RUN} Lead Form`, phone: phone() }, answers, formComplete: true });
+    assert.equal((await json(await post(signed(done)))).status, 201);
+    const left = body("dm", { formId: "lead-form", contact: { name: `${RUN} Left Early`, phone: phone() }, formComplete: false });
+    assert.equal((await json(await post(signed(left)))).status, 201);
+    const rows = await c.query<{ id: string; answers: unknown; form_complete: unknown }>(
+      `select source_submission_id::text as id, raw->'answers' as answers, raw->'form_complete' as form_complete from submissions where source_submission_id = any($1::uuid[])`,
+      [[done.submissionId, left.submissionId]]);
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    assert.deepEqual(byId[done.submissionId].answers, answers);
+    assert.equal(byId[done.submissionId].form_complete, true);
+    assert.equal(byId[left.submissionId].answers, null);
+    assert.equal(byId[left.submissionId].form_complete, false);
+  });
+
+  describe("the two-step lead form: Incomplete means step 2 was not finished; one form is one case", () => {
+    const answers = [{ question: "Which course interests you?", answer: "SEM & Performance Marketing" }];
+    const sem = { kind: "course", slug: "sem-course", label: "SEM & Performance Marketing" };
+    const leadOf = async (submissionId: string) =>
+      (await c.query<{ lead: string; reference: string; incomplete: boolean; program: string | null; team_id: string }>(
+        `select l.id::text as lead, l.reference, l.incomplete, l.program, l.team_id from submissions s join leads l on l.id = s.lead_id where s.source_submission_id = $1::uuid`, [submissionId]))[0];
+    const casesFor = async (phoneNumber: string) =>
+      Number((await c.query<{ n: number }>(`select count(distinct lead_id)::int as n from submissions where contact_phone = $1`, [phoneNumber]))[0].n);
+    const form = (site: "dm" | "sa", who: { name: string; phone: string }, extra: Record<string, unknown>) =>
+      body(site, { formId: "lead-form", contact: who, ...extra });
+
+    test("a finished form without an email is complete; step 1 only is Incomplete; other forms keep the old rule", async () => {
+      const done = form("dm", { name: `${RUN} Done`, phone: phone() }, { answers, formComplete: true, program: sem });
+      const left = form("dm", { name: `${RUN} Left`, phone: phone() }, { formComplete: false });
+      const old = body("dm", { contact: { name: `${RUN} Old Form`, phone: phone() } });
+      for (const p of [done, left, old]) assert.equal((await json(await post(signed(p)))).status, 201);
+      assert.equal((await leadOf(done.submissionId)).incomplete, false);
+      assert.equal((await leadOf(left.submissionId)).incomplete, true);
+      assert.equal((await leadOf(old.submissionId)).incomplete, true, "an old form without an email is still Incomplete");
+    });
+
+    test("DM: a late step 2 naming a course joins step 1's case, sets the course and clears Incomplete; a retry changes nothing", async () => {
+      const who = { name: `${RUN} Late DM`, phone: phone() };
+      const one = form("dm", who, { formComplete: false });
+      const first = await json(await post(signed(one)));
+      const two = form("dm", who, { answers, formComplete: true, program: sem, continuesSubmissionId: one.submissionId });
+      const second = await json(await post(signed(two)));
+      assert.deepEqual([second.status, second.outcome, second.reference], [201, "existing_case", first.reference]);
+      const lead = await leadOf(two.submissionId);
+      assert.deepEqual([lead.reference, lead.incomplete, lead.program], [first.reference, false, "sem-course"]);
+      const again = await json(await post(signed(two)));
+      assert.deepEqual([again.status, again.outcome, again.reference], [200, "duplicate", first.reference]);
+      assert.equal(await casesFor(who.phone), 1);
+    });
+
+    test("step 2 reaching the CRM before its step 1 (a retried step 1) still makes one complete case", async () => {
+      const who = { name: `${RUN} Reverse`, phone: phone() };
+      const one = form("dm", who, { formComplete: false });
+      const two = form("dm", who, { answers, formComplete: true, program: sem, continuesSubmissionId: one.submissionId });
+      const second = await json(await post(signed(two)));
+      const first = await json(await post(signed(one)));
+      assert.equal(first.reference, second.reference);
+      assert.equal((await leadOf(one.submissionId)).incomplete, false, "a late step 1 does not make the case Incomplete again");
+      assert.equal(await casesFor(who.phone), 1);
+    });
+
+    test("both steps arriving at the same moment make one case", async () => {
+      const who = { name: `${RUN} Race`, phone: phone() };
+      const one = form("dm", who, { formComplete: false });
+      const two = form("dm", who, { answers, formComplete: true, program: sem, continuesSubmissionId: one.submissionId });
+      const [a, b] = await Promise.all([post(signed(one)).then(json), post(signed(two)).then(json)]);
+      assert.equal(a.reference, b.reference);
+      assert.equal(await casesFor(who.phone), 1);
+      assert.equal((await leadOf(two.submissionId)).incomplete, false);
+    });
+
+    test("SA keeps one case for a late step 2 too, with the destination", async () => {
+      const who = { name: `${RUN} Late SA`, phone: phone() };
+      const one = form("sa", who, { formComplete: false });
+      const first = await json(await post(signed(one)));
+      const two = form("sa", who, {
+        answers: [{ question: "Where would you like to study?", answer: "Canada" }], formComplete: true, intake: "September 2027",
+        program: { kind: "destination", slug: "study-in-canada", label: "Canada" }, continuesSubmissionId: one.submissionId,
+      });
+      const second = await json(await post(signed(two)));
+      assert.equal(second.reference, first.reference);
+      const lead = await leadOf(two.submissionId);
+      assert.deepEqual([lead.team_id, lead.incomplete, lead.program], ["sa", false, "study-in-canada"]);
+    });
+
+    test("a closed case is not reopened by a late step 2", async () => {
+      const who = { name: `${RUN} Closed`, phone: phone() };
+      const one = form("dm", who, { formComplete: false });
+      const first = await json(await post(signed(one)));
+      await c.query(`update leads set status = 'lost', lost_reason = (select reason from crm_close_reasons where team_id = 'dm' and active order by position limit 1) where reference = $1`, [first.reference]);
+      const two = form("dm", who, { answers, formComplete: true, program: sem, continuesSubmissionId: one.submissionId });
+      const second = await json(await post(signed(two)));
+      assert.notEqual(second.reference, first.reference);
+    });
+
+    test("staff complete a lead form's Incomplete case without an email; an old form's still needs one", async () => {
+      const owner = (await c.query<{ id: string }>(`insert into profiles (id, name, email, crm_role) values (gen_random_uuid(), $1, $2, 'founder') returning id::text`, [`${RUN} Owner`, `owner-${RUN.toLowerCase()}@intake-qa.example.com`]))[0].id;
+      await c.query(`insert into profile_teams (profile_id, team_id) values ($1::uuid, 'dm'), ($1::uuid, 'sa')`, [owner]);
+      const left = form("dm", { name: `${RUN} Complete Me`, phone: phone() }, { formComplete: false });
+      const old = body("dm", { contact: { name: `${RUN} Old Complete`, phone: phone() } });
+      for (const p of [left, old]) await post(signed(p));
+      const complete = async (submissionId: string) => {
+        const lead = await leadOf(submissionId);
+        await c.query(`update leads set assigned_to = $1::uuid where id = $2::uuid`, [owner, lead.lead]);
+        return (await c.query<{ o_outcome: string }>(`select o_outcome from crm_complete_details($1::uuid, $2::uuid, null, null, null, null)`, [owner, lead.lead]))[0].o_outcome;
+      };
+      assert.equal(await complete(left.submissionId), "completed");
+      assert.equal(await complete(old.submissionId), "email");
+    });
   });
 
   test("the intake log holds outcomes only, never personal details", async () => {

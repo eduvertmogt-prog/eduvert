@@ -254,7 +254,8 @@ export function LeadDetailView({
           isOwner={lead.assigned_to === profile.id}
           ownerName={lead.assignee_name}
           needName={!primary?.name}
-          needEmail={!primary?.email}
+          needEmail={!primary?.email && lead.cta_source !== "lead-form"}
+          leftForm={lead.cta_source === "lead-form"}
           needStudent={!info.studentIsContact && !info.studentName}
         />
       ) : null}
@@ -787,6 +788,12 @@ function Enquiries({ submissions, reference, now }: { submissions: CaseInfo["sub
                     <Detail label="For" value={item.studentName ?? item.contactName ?? "Name not given"} />
                     <Detail label="Phone" value={item.contactPhone ? formatPhone(item.contactPhone) : "—"} />
                     <Detail label="Email" value={item.contactEmail ?? "—"} />
+                    {item.formComplete === false ? (
+                      <Detail label="Step 2" value="Not answered: the visitor gave a name and WhatsApp number, then left" wide />
+                    ) : null}
+                    {item.answers.map((answer) => (
+                      <Detail key={answer.question} label={answer.question} value={answer.answer} wide={answer.answer.length > 24} />
+                    ))}
                     {item.message ? <Detail label="Message" value={item.message} wide /> : null}
                     {item.preferredTime ? <Detail label="Preferred time" value={item.preferredTime} /> : null}
                     {item.channel === "website" ? (

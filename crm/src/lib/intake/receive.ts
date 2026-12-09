@@ -111,6 +111,9 @@ const PROBLEM: Record<string, string> = {
   submittedAt: "The submission time is missing, in the future, or more than 90 days old.",
   submissionId: "The website sent no valid submission ID; the CRM gave it one so it is not lost.",
   student: "The student's details are incomplete.",
+  answers: "The form's answers are not in the format the CRM expects.",
+  formComplete: "The form did not say properly whether step 2 was finished.",
+  continuesSubmissionId: "The form's link to its first step is not a valid submission ID.",
 };
 
 /** Best effort: a failure to log never changes the answer. No personal data is written. */
